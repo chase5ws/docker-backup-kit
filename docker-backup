@@ -5,14 +5,14 @@ export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applicati
 
 VERSION=0.1.0
 SELF="$(cd "$(dirname "$0")" && pwd -P)"
-ARK="${DOCKARK_HOME:-$HOME/.dockark}"
+ARK="${DOCKER_BACKUP_HOME:-$HOME/.docker-backup}"
 CONFIG="$ARK/config" RECIPIENT="$ARK/recipient" REPO="$ARK/vault" STATE="$ARK/state" LOCK="$ARK/lock"
-LABEL="${DOCKARK_LABEL:-com.dockark.backup}"
+LABEL="${DOCKER_BACKUP_LABEL:-com.docker-backup.hourly}"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
-IMAGE="dockark-helper:$VERSION"
+IMAGE="docker-backup-helper:$VERSION"
 KEY="" TMP=""
 
-case "${DOCKARK_LANG:-${LC_ALL:-${LANG:-}}}" in zh*) ZH=1 ;; *) ZH="" ;; esac
+case "${DOCKER_BACKUP_LANG:-${LC_ALL:-${LANG:-}}}" in zh*) ZH=1 ;; *) ZH="" ;; esac
 t() { if [ -n "$ZH" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
 say() { t "$1" "$2"; echo; }
 die() { say "$1" "$2" >&2; exit 1; }
@@ -20,7 +20,8 @@ die() { say "$1" "$2" >&2; exit 1; }
 expand() { case "$1" in "~/"*) printf '%s' "$HOME/${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
 all() { [ ! -f "$CONFIG" ] || awk -v k="$1" '$1 == k { sub(/^[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$CONFIG"; }
 one() { all "$1" | awk 'NR == 1'; }
-need_config() { [ -f "$CONFIG" ] || die "還沒設定，先執行：dockark init <compose 專案名稱>" "Not set up yet. Run: dockark init <compose project>"; }
+need_config() { [ -f "$CONFIG" ] || die "還沒設定，先執行：docker-backup init <compose 專案名稱>" "Not set up yet. Run: docker-backup init <compose project>"; }
+label() { awk -v v="$1" '$1 == "label" && $2 == v { sub(/^[^ \t]+[ \t]+[^ \t]+[ \t]+/, ""); print; exit }' "$CONFIG" 2>/dev/null || true; }
 sealed() { [ "$(one seal-secrets)" = yes ]; }
 bytes() { wc -c < "$1" | tr -d ' '; }
 copies() { [ ! -d "$1" ] || find "$1" -type f -name '*.age' | sed 's|.*/||' | LC_ALL=C sort -r; }
@@ -49,7 +50,7 @@ unpack() {
 
 ask_key() {
   [ -z "$KEY" ] || return 0
-  if [ -n "${DOCKARK_KEY_FILE:-}" ]; then KEY="$(grep '^AGE-SECRET-KEY-' "$DOCKARK_KEY_FILE")"; return 0; fi
+  if [ -n "${DOCKER_BACKUP_KEY_FILE:-}" ]; then KEY="$(grep '^AGE-SECRET-KEY-' "$DOCKER_BACKUP_KEY_FILE")"; return 0; fi
   [ -t 0 ] || die "這一步要在終端機貼上還原金鑰" "This step needs a terminal to paste the recovery key"
   t "貼上還原金鑰（不會顯示）：" "Paste the recovery key (hidden): " >&2
   IFS= read -rs KEY; echo >&2
@@ -151,7 +152,7 @@ store() {
 
 write_readme() {
   mkdir -p "$REPO/helper"
-  cp "$SELF/dockark" "$REPO/dockark"; cp "$SELF/helper/Dockerfile" "$SELF/helper/ark.py" "$REPO/helper/"
+  cp "$SELF/docker-backup" "$REPO/docker-backup"; cp "$SELF/helper/Dockerfile" "$SELF/helper/archive.py" "$REPO/helper/"
   cat > "$REPO/README.md" <<'R'
 # Docker backup vault
 
@@ -162,7 +163,7 @@ Encrypted with [age](https://age-encryption.org). Keep this repository private.
 
 1. Install and open Docker / 安裝並打開 Docker
 2. Clone this repository / 下載這個 repo
-3. Run `bash dockark restore` and paste your recovery key / 執行後貼上還原金鑰
+3. Run `bash docker-backup restore` and paste your recovery key / 執行後貼上還原金鑰
 
 Existing volumes and files are never overwritten. / 已存在的資料不會被覆蓋。
 R
@@ -174,7 +175,7 @@ upload() {
   local tree commit
   git -C "$REPO" add -A; tree="$(git -C "$REPO" write-tree)"
   [ "$tree" != "$(git -C "$REPO" rev-parse -q --verify 'refs/remotes/origin/main^{tree}' 2>/dev/null || true)" ] || return 0
-  commit="$(git -C "$REPO" -c user.name=dockark -c user.email=dockark@localhost commit-tree "$tree" -m "backup $STAMP")"
+  commit="$(git -C "$REPO" -c user.name=docker-backup -c user.email=docker-backup@localhost commit-tree "$tree" -m "backup $STAMP")"
   git -C "$REPO" update-ref refs/heads/main "$commit"
   if ! git -C "$REPO" push -q --force-with-lease origin main 2>"$TMP/err"; then
     tail -1 "$TMP/err" > "$STATE/push.err"; cat "$TMP/err" >&2; die "上傳失敗" "Upload failed"
@@ -185,7 +186,7 @@ upload() {
 
 backup() {
   need_config
-  [ -s "$RECIPIENT" ] || { say "還沒設定加密，不會備份也不會上傳。先執行：dockark key new" "Encryption is not set up; nothing is backed up or uploaded. Run: dockark key new" >&2; exit 3; }
+  [ -s "$RECIPIENT" ] || { say "還沒設定加密，不會備份也不會上傳。先執行：docker-backup key new" "Encryption is not set up; nothing is backed up or uploaded. Run: docker-backup key new" >&2; exit 3; }
   lock; workspace; need_docker
   local url volume name
   url="$(one vault)"; [ -n "$url" ] || die "設定裡沒有 vault" "No vault in the config"
@@ -222,12 +223,12 @@ key() {
       read -r _; made=""; printf '\033[H\033[2J\033[3J'
       ask_key; [ "$(public_of || true)" = "$pub" ] || die "貼上的金鑰不一樣，沒有設定。請再執行一次" "The key does not match. Nothing was set up; run this again"
       KEY=""; mkdir -p "$ARK"; printf '%s\n' "$pub" > "$RECIPIENT"
-      say "加密設定完成。執行 dockark backup 開始第一次備份。" "Encryption is ready. Run dockark backup to make the first backup." ;;
+      say "加密設定完成。執行 docker-backup backup 開始第一次備份。" "Encryption is ready. Run docker-backup backup to make the first backup." ;;
     set)
-      case "${2:-}" in age1*) ;; *) die "用法：dockark key set age1…" "Usage: dockark key set age1…" ;; esac
+      case "${2:-}" in age1*) ;; *) die "用法：docker-backup key set age1…" "Usage: docker-backup key set age1…" ;; esac
       [ ! -s "$RECIPIENT" ] || die "已經設定過加密" "Encryption is already set up"
       mkdir -p "$ARK"; printf '%s\n' "$2" > "$RECIPIENT"; say "加密設定完成" "Encryption is ready" ;;
-    *) die "用法：dockark key new｜set <age1…>" "Usage: dockark key new | set <age1…>" ;;
+    *) die "用法：docker-backup key new｜set <age1…>" "Usage: docker-backup key new | set <age1…>" ;;
   esac
 }
 
@@ -251,7 +252,7 @@ restore_volumes() {
     target="$prefix$volume"; file="$(latest "$src" "$volume")"
     if [ -z "$file" ]; then BAD=1; say "✗ $volume：沒有備份" "✗ $volume: no backup"; continue; fi
     if docker volume inspect "$target" >/dev/null 2>&1; then say "－ $target 已經存在，不覆蓋" "- $target already exists; left alone"; continue; fi
-    docker volume create --label "dockark.restored=$file" "$target" >/dev/null
+    docker volume create --label "docker-backup.restored=$file" "$target" >/dev/null
     if result="$(unpack "$src/data/$volume/$file" -v "$target:/dst" 2>"$TMP/err")"; then say "✓ $target：${result% *} 個檔案、${result#* } 個資料庫" "✓ $target: ${result% *} files, ${result#* } databases"
     else BAD=1; docker volume rm "$target" >/dev/null; echo "✗ $target: $(tail -1 "$TMP/err")"; fi
   done <<< "$(all volume)"
@@ -304,7 +305,7 @@ restore() {
   GIT_TERMINAL_PROMPT=1 BAD=""
   lock; workspace; need_docker
   if [ -n "$vault" ]; then open_vault "$vault"; src="$REPO"; elif [ -d "$SELF/data/_stack" ]; then src="$SELF"; else src="$REPO"; fi
-  [ -n "$(latest "$src" _stack)" ] || die "這裡沒有備份。用法：dockark restore <備份 repo 網址>" "No backup here. Usage: dockark restore <vault url>"
+  [ -n "$(latest "$src" _stack)" ] || die "這裡沒有備份。用法：docker-backup restore <備份 repo 網址>" "No backup here. Usage: docker-backup restore <vault url>"
   ask_key
   mkdir "$TMP/stack"
   unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 >/dev/null || die "還原金鑰不對，或備份損壞" "Wrong recovery key, or a damaged backup"
@@ -331,7 +332,7 @@ restore() {
 
 init() {
   local project="${1:-}" files dir ids f
-  [ -n "$project" ] || die "用法：dockark init <compose 專案名稱>（docker compose ls 可以看到）" "Usage: dockark init <compose project> (see docker compose ls)"
+  [ -n "$project" ] || die "用法：docker-backup init <compose 專案名稱>（docker compose ls 可以看到）" "Usage: docker-backup init <compose project> (see docker compose ls)"
   [ ! -e "$CONFIG" ] || die "$CONFIG 已經存在" "$CONFIG already exists"
   command -v docker >/dev/null || die "找不到 Docker，請先安裝" "Docker is not installed"
   ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
@@ -349,40 +350,40 @@ init() {
     for f in "$dir"/.env "$dir"/*.env; do [ ! -f "$f" ] || echo "secret ${f/#$HOME/~}"; done
     docker inspect $ids --format '{{range .Mounts}}{{if eq .Type "bind"}}# bind mount, not backed up: {{.Source}}{{println}}{{end}}{{end}}' | sed '/^$/d' | sort -u
   } > "$CONFIG"
-  say "已建立 $CONFIG。填好 vault 後執行：dockark key new" "Created $CONFIG. Fill in the vault, then run: dockark key new"
+  say "已建立 $CONFIG。填好 vault 後執行：docker-backup key new" "Created $CONFIG. Fill in the vault, then run: docker-backup key new"
 }
 
 schedule() {
   need_config
-  [ "$(uname)" = Darwin ] || { say "在 crontab 加上：" "Add this to your crontab:"; echo "0 * * * * $SELF/dockark backup"; return 0; }
-  local logs="$HOME/Library/Logs/dockark"
+  [ "$(uname)" = Darwin ] || { say "在 crontab 加上：" "Add this to your crontab:"; echo "0 * * * * $SELF/docker-backup backup"; return 0; }
+  local logs="$HOME/Library/Logs/docker-backup"
   case "${1:-}" in
     on)
-      [ -s "$RECIPIENT" ] || die "還沒設定加密。先執行：dockark key new" "Encryption is not set up. Run: dockark key new"
+      [ -s "$RECIPIENT" ] || die "還沒設定加密。先執行：docker-backup key new" "Encryption is not set up. Run: docker-backup key new"
       mkdir -p "$(dirname "$PLIST")" "$logs"
       plutil -create xml1 "$PLIST"
       plutil -insert Label -string "$LABEL" "$PLIST"
       plutil -insert ProgramArguments -array "$PLIST"
       plutil -insert ProgramArguments -string /bin/bash -append "$PLIST"
-      plutil -insert ProgramArguments -string "$SELF/dockark" -append "$PLIST"
+      plutil -insert ProgramArguments -string "$SELF/docker-backup" -append "$PLIST"
       plutil -insert ProgramArguments -string backup -append "$PLIST"
       plutil -insert StartInterval -integer 3600 "$PLIST"
       plutil -insert RunAtLoad -bool true "$PLIST"
       plutil -insert StandardOutPath -string "$logs/backup.log" "$PLIST"
       plutil -insert StandardErrorPath -string "$logs/backup.log" "$PLIST"
       plutil -insert EnvironmentVariables -dictionary "$PLIST"
-      plutil -insert EnvironmentVariables.DOCKARK_LANG -string "${ZH:+zh}" "$PLIST"
-      plutil -insert EnvironmentVariables.DOCKARK_HOME -string "$ARK" "$PLIST"
+      plutil -insert EnvironmentVariables.DOCKER_BACKUP_LANG -string "${ZH:+zh}" "$PLIST"
+      plutil -insert EnvironmentVariables.DOCKER_BACKUP_HOME -string "$ARK" "$PLIST"
       launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
       launchctl bootstrap "gui/$(id -u)" "$PLIST"; say "已開啟每小時備份" "Hourly backups are on" ;;
     off) launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true; rm -f "$PLIST"; say "已關閉每小時備份" "Hourly backups are off" ;;
-    *) die "用法：dockark schedule on｜off" "Usage: dockark schedule on | off" ;;
+    *) die "用法：docker-backup schedule on｜off" "Usage: docker-backup schedule on | off" ;;
   esac
 }
 
 secrets() {
   need_config
-  case "${1:-}" in on) set -- yes ;; off) set -- no ;; *) die "用法：dockark secrets on｜off" "Usage: dockark secrets on | off" ;; esac
+  case "${1:-}" in on) set -- yes ;; off) set -- no ;; *) die "用法：docker-backup secrets on｜off" "Usage: docker-backup secrets on | off" ;; esac
   { grep -v '^seal-secrets' "$CONFIG" || true; echo "seal-secrets $1"; } > "$CONFIG.new"; mv "$CONFIG.new" "$CONFIG"
   if [ "$1" = yes ]; then say "金鑰檔會加密後一起備份" "Secret files will be included, encrypted"; else say "金鑰檔不會備份" "Secret files will not be backed up"; fi
 }
@@ -411,7 +412,7 @@ status() {
   for name in _stack $(all volume); do
     file="$(latest "$REPO" "$name")" when=0 size=0
     [ -z "$file" ] || { when="$(epoch "${file%.age}")"; size="$(bytes "$REPO/data/$name/$file")"; }
-    printf '%s{"name":' "$sep"; json "$name"; printf ',"last":%s,"size":%s,"copies":%s,"error":' "$when" "$size" "$(copies "$REPO/data/$name" | wc -l | tr -d ' ')"
+    printf '%s{"name":' "$sep"; json "$name"; printf ',"label":'; json "$(label "$name")"; printf ',"last":%s,"size":%s,"copies":%s,"error":' "$when" "$size" "$(copies "$REPO/data/$name" | wc -l | tr -d ' ')"
     json "$(cat "$STATE/$name.err" 2>/dev/null || true)"; printf '}'; sep=,
   done
   printf '],"secrets":['; sep=""
@@ -423,5 +424,5 @@ status() {
 case "${1:-}" in
   init|key|backup|drill|restore|schedule|secrets|status) cmd="$1"; shift; "$cmd" "$@" ;;
   version|--version) echo "$VERSION" ;;
-  *) say "用法：dockark init｜key new｜backup｜status｜drill｜restore｜schedule on/off｜secrets on/off" "Usage: dockark init | key new | backup | status | drill | restore | schedule on/off | secrets on/off"; [ -z "${1:-}" ] || exit 1 ;;
+  *) say "用法：docker-backup init｜key new｜backup｜status｜drill｜restore｜schedule on/off｜secrets on/off" "Usage: docker-backup init | key new | backup | status | drill | restore | schedule on/off | secrets on/off"; [ -z "${1:-}" ] || exit 1 ;;
 esac

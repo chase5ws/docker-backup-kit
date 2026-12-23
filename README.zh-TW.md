@@ -1,4 +1,4 @@
-# dockark
+# docker-backup-kit
 
 [English](README.md)
 
@@ -21,14 +21,14 @@ macOS 或 Linux，加上 Docker、Git、Bash。其他都在一個不能連網的
 ## 設定
 
 ```bash
-git clone https://github.com/chase5ws/dockark.git && cd dockark
-./dockark init <compose 專案名稱>   # 產生 ~/.dockark/config，名稱看 docker compose ls
-./dockark key new                  # 還原金鑰只顯示一次
-./dockark backup
-./dockark schedule on              # macOS 每小時一次；Linux 會印出 cron 設定
+git clone https://github.com/chase5ws/docker-backup-kit.git && cd docker-backup-kit
+./docker-backup init <compose 專案名稱>   # 產生 ~/.docker-backup/config，名稱看 docker compose ls
+./docker-backup key new                  # 還原金鑰只顯示一次
+./docker-backup backup
+./docker-backup schedule on              # macOS 每小時一次；Linux 會印出 cron 設定
 ```
 
-先建一個空的**私人** repo，填到 `~/.dockark/config` 的 `vault`。`key new` 完成之前，不會備份也不會上傳任何東西。
+先建一個空的**私人** repo，填到 `~/.docker-backup/config` 的 `vault`。`key new` 完成之前，不會備份也不會上傳任何東西。
 
 `key new` 會顯示還原金鑰，並要你貼回來確認。電腦上只留公開的那一半，所以負責備份的電腦自己也打不開備份。**還原金鑰弄丟，備份就打不開了。**
 
@@ -36,14 +36,14 @@ git clone https://github.com/chase5ws/dockark.git && cd dockark
 
 ```bash
 git clone https://github.com/you/your-vault.git && cd your-vault
-bash dockark restore
+bash docker-backup restore
 ```
 
 會建立 volume、放回設定、下載程式碼、列出還缺的金鑰檔，最後印出啟動指令。已存在的 volume 和檔案不會被覆蓋。啟動前先停掉舊電腦上的服務。
 
 ## 確認備份真的能用
 
-`dockark drill` 會在用完即丟的容器裡解開最新的每一份備份，核對所有檔案與 SQLite 資料庫。第一次備份後跑一次，之後偶爾跑。
+`docker-backup drill` 會在用完即丟的容器裡解開最新的每一份備份，核對所有檔案與 SQLite 資料庫。第一次備份後跑一次，之後偶爾跑。
 
 ## 限制
 

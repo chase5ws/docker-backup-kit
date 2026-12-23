@@ -1,4 +1,4 @@
-# dockark
+# docker-backup-kit
 
 [繁體中文](README.zh-TW.md)
 
@@ -21,14 +21,14 @@ Docker, Git and Bash on macOS or Linux. Everything else runs in a small helper c
 ## Set up
 
 ```bash
-git clone https://github.com/chase5ws/dockark.git && cd dockark
-./dockark init <compose project>   # writes ~/.dockark/config; see `docker compose ls`
-./dockark key new                  # shows your recovery key once
-./dockark backup
-./dockark schedule on              # hourly on macOS; prints a cron line on Linux
+git clone https://github.com/chase5ws/docker-backup-kit.git && cd docker-backup-kit
+./docker-backup init <compose project>   # writes ~/.docker-backup/config; see `docker compose ls`
+./docker-backup key new                  # shows your recovery key once
+./docker-backup backup
+./docker-backup schedule on              # hourly on macOS; prints a cron line on Linux
 ```
 
-Create an empty **private** repository first and set it as `vault` in `~/.dockark/config`. Nothing is backed up or uploaded until `key new` is done.
+Create an empty **private** repository first and set it as `vault` in `~/.docker-backup/config`. Nothing is backed up or uploaded until `key new` is done.
 
 `key new` prints a recovery key and asks you to paste it back. Only the public half stays on the machine, so the machine that makes backups cannot open them. **Lose the recovery key and the backups are gone.**
 
@@ -36,18 +36,18 @@ Create an empty **private** repository first and set it as `vault` in `~/.dockar
 
 ```bash
 git clone https://github.com/you/your-vault.git && cd your-vault
-bash dockark restore
+bash docker-backup restore
 ```
 
 It creates the volumes, puts the settings back, clones the sources, lists any secret files you still need, and prints the command that starts everything. Existing volumes and files are never overwritten. Stop the services on the old machine before starting them on the new one.
 
 ## Check that it works
 
-`dockark drill` decrypts the latest copy of everything in a throwaway container and verifies every checksum and SQLite database. Run it after the first backup and now and then after that.
+`docker-backup drill` decrypts the latest copy of everything in a throwaway container and verifies every checksum and SQLite database. Run it after the first backup and now and then after that.
 
 ## Config
 
-One setting per line in `~/.dockark/config`:
+One setting per line in `~/.docker-backup/config`:
 
 ```
 project      my-stack
@@ -58,6 +58,7 @@ profile      bot
 file         compose.yaml               # files or folders inside stack
 file         dockerfiles
 volume       my-stack_data
+label        my-stack_data Customer database
 exclude      my-stack_data cache/*
 source       https://github.com/you/app.git ~/code/app
 secret       ~/services/.env
@@ -79,7 +80,7 @@ Comments at the end of a line are for this README only; put comments on their ow
 - The vault keeps one commit and is force-pushed (with lease) so old copies can be removed. Use a repository made only for this.
 - Anyone who can write to the vault can replace a backup. Only restore from a repository you control.
 
-`dockark status --json` is there for dashboards.
+`docker-backup status --json` is there for dashboards.
 
 ## Test
 
