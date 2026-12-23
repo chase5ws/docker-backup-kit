@@ -1,0 +1,427 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin" GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
+
+VERSION=0.1.0
+SELF="$(cd "$(dirname "$0")" && pwd -P)"
+ARK="${DOCKARK_HOME:-$HOME/.dockark}"
+CONFIG="$ARK/config" RECIPIENT="$ARK/recipient" REPO="$ARK/vault" STATE="$ARK/state" LOCK="$ARK/lock"
+LABEL="${DOCKARK_LABEL:-com.dockark.backup}"
+PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
+IMAGE="dockark-helper:$VERSION"
+KEY="" TMP=""
+
+case "${DOCKARK_LANG:-${LC_ALL:-${LANG:-}}}" in zh*) ZH=1 ;; *) ZH="" ;; esac
+t() { if [ -n "$ZH" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
+say() { t "$1" "$2"; echo; }
+die() { say "$1" "$2" >&2; exit 1; }
+
+expand() { case "$1" in "~/"*) printf '%s' "$HOME/${1#"~/"}" ;; *) printf '%s' "$1" ;; esac; }
+all() { [ ! -f "$CONFIG" ] || awk -v k="$1" '$1 == k { sub(/^[^ \t]+[ \t]+/, ""); sub(/[ \t]+$/, ""); print }' "$CONFIG"; }
+one() { all "$1" | awk 'NR == 1'; }
+need_config() { [ -f "$CONFIG" ] || die "還沒設定，先執行：dockark init <compose 專案名稱>" "Not set up yet. Run: dockark init <compose project>"; }
+sealed() { [ "$(one seal-secrets)" = yes ]; }
+bytes() { wc -c < "$1" | tr -d ' '; }
+copies() { [ ! -d "$1" ] || find "$1" -type f -name '*.age' | sed 's|.*/||' | LC_ALL=C sort -r; }
+latest() { copies "$1/data/$2" | awk 'NR == 1'; }
+
+need_docker() {
+  command -v docker >/dev/null || die "找不到 Docker，請先安裝" "Docker is not installed"
+  docker info >/dev/null 2>&1 || die "Docker 沒有在執行" "Docker is not running"
+  docker image inspect "$IMAGE" >/dev/null 2>&1 || docker build -q -t "$IMAGE" "$SELF/helper" >/dev/null || die "無法建立輔助映像" "Could not build the helper image"
+}
+
+helper() {
+  docker run --rm -i --network none --log-driver none --cap-drop ALL --cap-add DAC_OVERRIDE --cap-add CHOWN --cap-add FOWNER --security-opt no-new-privileges "$@"
+}
+
+pack() {
+  local src="$1" name="$2" exclude="$3" scan="$4" last="$5"
+  helper -v "$src:/src:ro" -v "$TMP/out:/out" -e NAME="$name" -e EXCLUDE="$exclude" -e SCAN="$scan" -e LAST="$last" \
+    -e RECIPIENT="$(cat "$RECIPIENT")" -e OWNER="$(id -u):$(id -g)" "$IMAGE" pack </dev/null
+}
+
+unpack() {
+  local file="$1"; shift
+  printf '%s\n' "$KEY" | helper -v "$file:/in.age:ro" "$@" "$IMAGE" unpack
+}
+
+ask_key() {
+  [ -z "$KEY" ] || return 0
+  if [ -n "${DOCKARK_KEY_FILE:-}" ]; then KEY="$(grep '^AGE-SECRET-KEY-' "$DOCKARK_KEY_FILE")"; return 0; fi
+  [ -t 0 ] || die "這一步要在終端機貼上還原金鑰" "This step needs a terminal to paste the recovery key"
+  t "貼上還原金鑰（不會顯示）：" "Paste the recovery key (hidden): " >&2
+  IFS= read -rs KEY; echo >&2
+  KEY="$(printf '%s' "$KEY" | tr -d '[:space:]')"
+  case "$KEY" in AGE-SECRET-KEY-1*) ;; *) die "這不是還原金鑰（開頭應該是 AGE-SECRET-KEY-1）" "That is not a recovery key (it starts with AGE-SECRET-KEY-1)" ;; esac
+}
+
+public_of() { printf '%s\n' "$KEY" | helper --entrypoint age-keygen "$IMAGE" -y 2>/dev/null; }
+
+unlock() { rm -f "${LOCK:?}/pid"; rmdir "$LOCK" 2>/dev/null || true; }
+holder() { cat "$LOCK/pid" 2>/dev/null || true; }
+running() { local pid; pid="$(holder)"; [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; }
+
+lock() {
+  mkdir -p "$ARK"
+  if ! mkdir "$LOCK" 2>/dev/null; then
+    ! running || die "另一個備份正在進行" "Another run is in progress"
+    unlock; mkdir "$LOCK"
+  fi
+  echo $$ > "$LOCK/pid"
+}
+
+cleanup() {
+  [ -z "$TMP" ] || rm -rf "${TMP:?}"
+  [ "$(holder)" != "$$" ] || unlock
+}
+
+workspace() { TMP="$(mktemp -d)"; trap cleanup EXIT; mkdir "$TMP/out"; }
+
+require_private() {
+  local slug code
+  case "$1" in https://github.com/*) slug="${1#https://github.com/}" ;; git@github.com:*) slug="${1#git@github.com:}" ;; *) return 0 ;; esac
+  slug="${slug%.git}"
+  [ "$(gh repo view "$slug" --json visibility -q .visibility 2>/dev/null)" != PRIVATE ] || return 0
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "https://api.github.com/repos/$slug" || true)"
+  [ "$code" = 404 ] || die "無法確認 $slug 是私人 repo，沒有上傳" "Could not confirm that $slug is private; nothing was uploaded"
+}
+
+open_vault() {
+  local url="$1" fresh="$ARK/vault.new"
+  [ ! -d "$REPO/.git" ] || return 0
+  rm -rf "${ARK:?}/vault.new"
+  git init -q -b main "$fresh"; git -C "$fresh" remote add origin "$url"
+  if git -C "$fresh" fetch -q --depth 1 origin main 2>"$TMP/fetch"; then
+    git -C "$fresh" reset -q --hard FETCH_HEAD; git -C "$fresh" update-ref refs/remotes/origin/main FETCH_HEAD
+  elif ! grep -q "couldn't find remote ref" "$TMP/fetch"; then
+    cat "$TMP/fetch" >&2; die "連不到備份 repo：$url" "Cannot reach the vault: $url"
+  fi
+  mv "$fresh" "$REPO"
+}
+
+prune() {
+  local dir="$1" recent daily f day last="" n=0 days=0
+  read -r recent daily <<< "$(one keep)" || true
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    n=$((n + 1)); day="${f%%T*}"
+    if [ "$day" != "$last" ]; then last="$day"; days=$((days + 1)); [ "$days" -gt "${daily:-30}" ] || continue; fi
+    [ "$n" -le "${recent:-24}" ] || rm -f "${dir:?}/${f:?}"
+  done <<< "$(copies "$dir")"
+}
+
+stage_stack() {
+  local root rel path
+  mkdir -p "$1/files"; cp "$CONFIG" "$1/config"
+  root="$(expand "$(one stack)")"; [ -n "$root" ] || return 0
+  while IFS= read -r rel; do
+    [ -n "$rel" ] || continue
+    case "/$rel" in *"/.."*|*.env|*.pem|*.key) die "$rel 看起來是金鑰檔，請改用 secret" "$rel looks like a secret file; list it as 'secret'" ;; esac
+    path="$root/$rel"; [ -e "$path" ] || die "找不到 $path" "Missing: $path"
+    mkdir -p "$(dirname "$1/files/$rel")"; cp -R "$path" "$1/files/$rel"
+  done <<< "$(all file)"
+}
+
+stage_secrets() {
+  local path n=0
+  mkdir -p "$1"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    [ -f "$(expand "$path")" ] || die "找不到 $path" "Missing: $path"
+    n=$((n + 1)); cp "$(expand "$path")" "$1/$n"; printf '%s\n' "$path" > "$1/$n.path"
+  done <<< "$(all secret)"
+}
+
+fail() { printf '%s\n' "$2" > "$STATE/$1.err"; FAILED=1; echo "✗ $1: $2" >&2; }
+
+store() {
+  local name="$1" src="$2" exclude="$3" scan="$4" file="$STAMP.age" last="" sum
+  [ -z "$(latest "$REPO" "$name")" ] || last="$(cat "$STATE/$name.sum" 2>/dev/null || true)"
+  if ! sum="$(pack "$src" "$file" "$exclude" "$scan" "$last" 2>"$TMP/err")"; then fail "$name" "$(tail -1 "$TMP/err")"; return 0; fi
+  rm -f "${STATE:?}/${name:?}.err"
+  [ "$sum" != unchanged ] || return 0
+  if [ "$(bytes "$TMP/out/$file")" -gt 99000000 ]; then
+    rm -f "${TMP:?}/out/$file"; fail "$name" "$(t "超過 GitHub 單檔 100 MB 上限" "larger than GitHub's 100 MB file limit")"; return 0
+  fi
+  mkdir -p "$REPO/data/$name"; mv "$TMP/out/$file" "$REPO/data/$name/$file"
+  prune "$REPO/data/$name"; printf '%s\n' "$sum" > "$TMP/$name.sum"; CHANGED="$CHANGED $name"
+}
+
+write_readme() {
+  mkdir -p "$REPO/helper"
+  cp "$SELF/dockark" "$REPO/dockark"; cp "$SELF/helper/Dockerfile" "$SELF/helper/ark.py" "$REPO/helper/"
+  cat > "$REPO/README.md" <<'R'
+# Docker backup vault
+
+Encrypted with [age](https://age-encryption.org). Keep this repository private.
+這是加密的 Docker 備份，請保持私人。
+
+## Restore on a new machine / 在新電腦還原
+
+1. Install and open Docker / 安裝並打開 Docker
+2. Clone this repository / 下載這個 repo
+3. Run `bash dockark restore` and paste your recovery key / 執行後貼上還原金鑰
+
+Existing volumes and files are never overwritten. / 已存在的資料不會被覆蓋。
+R
+}
+
+exclusions() { awk -v v="$1" -v s="$(one seal-secrets)" '$1 == "exclude" && $2 == v { print $3 } $1 == "volume-secret" && $2 == v && s != "yes" { print $3 }' "$CONFIG"; }
+
+upload() {
+  local tree commit
+  git -C "$REPO" add -A; tree="$(git -C "$REPO" write-tree)"
+  [ "$tree" != "$(git -C "$REPO" rev-parse -q --verify 'refs/remotes/origin/main^{tree}' 2>/dev/null || true)" ] || return 0
+  commit="$(git -C "$REPO" -c user.name=dockark -c user.email=dockark@localhost commit-tree "$tree" -m "backup $STAMP")"
+  git -C "$REPO" update-ref refs/heads/main "$commit"
+  if ! git -C "$REPO" push -q --force-with-lease origin main 2>"$TMP/err"; then
+    tail -1 "$TMP/err" > "$STATE/push.err"; cat "$TMP/err" >&2; die "上傳失敗" "Upload failed"
+  fi
+  date +%s > "$STATE/last-upload"
+  git -C "$REPO" reflog expire --expire=now --all; git -C "$REPO" gc -q --prune=now
+}
+
+backup() {
+  need_config
+  [ -s "$RECIPIENT" ] || { say "還沒設定加密，不會備份也不會上傳。先執行：dockark key new" "Encryption is not set up; nothing is backed up or uploaded. Run: dockark key new" >&2; exit 3; }
+  lock; workspace; need_docker
+  local url volume name
+  url="$(one vault)"; [ -n "$url" ] || die "設定裡沒有 vault" "No vault in the config"
+  require_private "$url"; open_vault "$url"
+  STAMP="$(date -u +%Y%m%dT%H%M%SZ)" CHANGED="" FAILED=""
+  mkdir -p "$STATE"; date +%s > "$STATE/last-run"
+  mkdir "$TMP/stack"; stage_stack "$TMP/stack"; store _stack "$TMP/stack" "" 1
+  if sealed; then stage_secrets "$TMP/secrets"; store _secrets "$TMP/secrets" "" ""; else rm -rf "${REPO:?}/data/_secrets"; fi
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    if docker volume inspect "$volume" >/dev/null 2>&1; then store "$volume" "$volume" "$(exclusions "$volume")" ""; else fail "$volume" "$(t "找不到這個 volume" "volume not found")"; fi
+  done <<< "$(all volume)"
+  write_readme; upload
+  rm -f "${STATE:?}/push.err"
+  for name in $CHANGED; do mv "$TMP/$name.sum" "$STATE/$name.sum"; done
+  [ -z "$FAILED" ] || die "$(date '+%F %T') 部分項目沒有備份成功" "$(date '+%F %T') Some items were not backed up"
+  date +%s > "$STATE/last-ok"
+  if [ -n "$CHANGED" ]; then say "$(date '+%F %T') 已上傳：$CHANGED" "$(date '+%F %T') Uploaded:$CHANGED"; else say "$(date '+%F %T') 沒有變動" "$(date '+%F %T') No changes"; fi
+}
+
+key() {
+  local pub made
+  case "${1:-}" in
+    new)
+      [ -t 0 ] && [ -t 1 ] || die "請在終端機執行" "Run this in a terminal"
+      [ ! -s "$RECIPIENT" ] || die "已經設定過加密。要換金鑰，先移走 $RECIPIENT（舊備份仍要用舊金鑰打開）" "Encryption is already set up. To change keys, move $RECIPIENT away first (old backups still need the old key)"
+      need_docker
+      made="$(helper --entrypoint age-keygen "$IMAGE" 2>/dev/null </dev/null)"
+      pub="$(printf '%s\n' "$made" | sed -n 's/^# public key: //p')"
+      echo; say "這是你的還原金鑰。現在就存進密碼管理器：" "This is your recovery key. Save it in your password manager now:"
+      echo; printf '%s\n' "$made" | grep '^AGE-SECRET-KEY-'; echo
+      say "這台電腦不會保存它。弄丟就沒有任何方法能打開備份。" "It is not kept on this computer. Without it, nobody can open your backups."
+      t "存好後按 Enter，畫面會清掉，再貼一次確認：" "Press Enter once it is saved; the screen is cleared and you paste it back to confirm: "
+      read -r _; made=""; printf '\033[H\033[2J\033[3J'
+      ask_key; [ "$(public_of || true)" = "$pub" ] || die "貼上的金鑰不一樣，沒有設定。請再執行一次" "The key does not match. Nothing was set up; run this again"
+      KEY=""; mkdir -p "$ARK"; printf '%s\n' "$pub" > "$RECIPIENT"
+      say "加密設定完成。執行 dockark backup 開始第一次備份。" "Encryption is ready. Run dockark backup to make the first backup." ;;
+    set)
+      case "${2:-}" in age1*) ;; *) die "用法：dockark key set age1…" "Usage: dockark key set age1…" ;; esac
+      [ ! -s "$RECIPIENT" ] || die "已經設定過加密" "Encryption is already set up"
+      mkdir -p "$ARK"; printf '%s\n' "$2" > "$RECIPIENT"; say "加密設定完成" "Encryption is ready" ;;
+    *) die "用法：dockark key new｜set <age1…>" "Usage: dockark key new | set <age1…>" ;;
+  esac
+}
+
+drill() {
+  need_config; need_docker; [ -n "$(latest "$REPO" _stack)" ] || die "還沒有任何備份" "There are no backups yet"
+  workspace; ask_key
+  local dir name result bad=""
+  for dir in "$REPO"/data/*/; do
+    name="$(basename "$dir")"
+    if result="$(unpack "$REPO/data/$name/$(latest "$REPO" "$name")" 2>"$TMP/err")"; then say "✓ $name：${result% *} 個檔案、${result#* } 個資料庫都正確" "✓ $name: ${result% *} files and ${result#* } databases verified"
+    else bad=1; echo "✗ $name: $(tail -1 "$TMP/err")"; fi
+  done
+  [ -z "$bad" ] || die "演練沒有通過" "The drill failed"
+  date +%s > "$STATE/last-drill"; say "演練通過：備份打得開，內容完整" "Drill passed: every backup opens and is intact"
+}
+
+restore_volumes() {
+  local src="$1" prefix="$2" volume target file result
+  while IFS= read -r volume; do
+    [ -n "$volume" ] || continue
+    target="$prefix$volume"; file="$(latest "$src" "$volume")"
+    if [ -z "$file" ]; then BAD=1; say "✗ $volume：沒有備份" "✗ $volume: no backup"; continue; fi
+    if docker volume inspect "$target" >/dev/null 2>&1; then say "－ $target 已經存在，不覆蓋" "- $target already exists; left alone"; continue; fi
+    docker volume create --label "dockark.restored=$file" "$target" >/dev/null
+    if result="$(unpack "$src/data/$volume/$file" -v "$target:/dst" 2>"$TMP/err")"; then say "✓ $target：${result% *} 個檔案、${result#* } 個資料庫" "✓ $target: ${result% *} files, ${result#* } databases"
+    else BAD=1; docker volume rm "$target" >/dev/null; echo "✗ $target: $(tail -1 "$TMP/err")"; fi
+  done <<< "$(all volume)"
+}
+
+restore_files() {
+  local dir="$1" path kept=""
+  mkdir -p "$dir"
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    if [ ! -e "$dir/$path" ]; then mkdir -p "$(dirname "$dir/$path")"; cp "$TMP/stack/files/$path" "$dir/$path"
+    elif ! cmp -s "$TMP/stack/files/$path" "$dir/$path"; then kept="$kept $path"; fi
+  done <<< "$(cd "$TMP/stack/files" && find . -type f | sed 's|^\./||')"
+  [ -z "$kept" ] || say "這些設定檔已存在且不同，沒有覆蓋：$kept" "These files already exist and differ; left alone:$kept"
+}
+
+restore_sources() {
+  local url path
+  while read -r url path; do
+    [ -n "$url" ] || continue
+    path="$(expand "$path")"
+    if [ -e "$path" ]; then say "－ $path 已經存在" "- $path already exists"
+    elif git clone -q "$url" "$path" </dev/null; then say "✓ 下載 $path" "✓ Cloned $path"
+    else BAD=1; say "✗ 無法下載 $url" "✗ Could not clone $url"; fi
+  done <<< "$(all source)"
+}
+
+restore_secrets() {
+  local src="$1" path target
+  [ -n "$(latest "$src" _secrets)" ] || return 0
+  mkdir "$TMP/secrets"; unpack "$src/data/_secrets/$(latest "$src" _secrets)" -v "$TMP/secrets:/dst" -e KEEP_OWNER=0 >/dev/null
+  for path in "$TMP/secrets"/*.path; do
+    [ -e "$path" ] || continue
+    target="$(expand "$(cat "$path")")"
+    [ -e "$target" ] || { mkdir -p "$(dirname "$target")"; cp "${path%.path}" "$target"; chmod 600 "$target"; }
+  done
+}
+
+missing_secrets() {
+  local volume path
+  while IFS= read -r path; do [ -z "$path" ] || [ -e "$(expand "$path")" ] || echo "  $path"; done <<< "$(all secret)"
+  sealed || while read -r volume path; do [ -z "$volume" ] || echo "  $volume → $path"; done <<< "$(all volume-secret)"
+}
+
+restore() {
+  local prefix="" vault="" start="" src dir missing n args
+  while [ $# -gt 0 ]; do
+    case "$1" in --prefix) prefix="$2"; shift 2 ;; --start) start=1; shift ;; -*) die "不認得 $1" "Unknown option $1" ;; *) vault="$1"; shift ;; esac
+  done
+  GIT_TERMINAL_PROMPT=1 BAD=""
+  lock; workspace; need_docker
+  if [ -n "$vault" ]; then open_vault "$vault"; src="$REPO"; elif [ -d "$SELF/data/_stack" ]; then src="$SELF"; else src="$REPO"; fi
+  [ -n "$(latest "$src" _stack)" ] || die "這裡沒有備份。用法：dockark restore <備份 repo 網址>" "No backup here. Usage: dockark restore <vault url>"
+  ask_key
+  mkdir "$TMP/stack"
+  unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 >/dev/null || die "還原金鑰不對，或備份損壞" "Wrong recovery key, or a damaged backup"
+  if [ -n "$prefix" ]; then CONFIG="$TMP/stack/config"; restore_volumes "$src" "$prefix"; [ -z "$BAD" ] || exit 1; return 0; fi
+  if [ ! -f "$CONFIG" ]; then cp "$TMP/stack/config" "$CONFIG"; elif ! cmp -s "$TMP/stack/config" "$CONFIG"; then say "保留這台原有的 $CONFIG" "Keeping the existing $CONFIG"; fi
+  [ -s "$RECIPIENT" ] || public_of > "$RECIPIENT"
+  CONFIG="$TMP/stack/config"
+  dir="$(expand "$(one stack)")"
+  restore_volumes "$src" ""
+  [ -z "$dir" ] || restore_files "$dir"
+  restore_sources; restore_secrets "$src"; KEY=""
+  missing="$(missing_secrets)"
+  args=(-f "$(one compose)"); while IFS= read -r n; do [ -z "$n" ] || args+=(--profile "$n"); done <<< "$(all profile)"
+  echo
+  [ -z "$BAD" ] || die "有項目沒有還原成功，先不要啟動" "Some items were not restored; do not start yet"
+  [ -z "$missing" ] || { say "還缺這些金鑰檔，要由你放回去：" "You still need to put these secret files back:"; printf '%s\n\n' "$missing"; }
+  say "先確認舊電腦上的同一組服務已經停掉，再啟動：" "Make sure the same services are stopped on the old machine, then start:"
+  echo "  cd \"$dir\" && docker compose ${args[*]} up -d --build"
+  [ -n "$start" ] || return 0
+  [ -z "$missing" ] || die "還缺金鑰，沒有啟動" "Secrets are missing; not started"
+  t "舊電腦上的服務已經停掉了嗎？輸入 yes 啟動：" "Are the services stopped on the old machine? Type yes to start: "; read -r n; [ "$n" = yes ] || exit 1
+  (cd "$dir" && docker compose "${args[@]}" up -d --build)
+}
+
+init() {
+  local project="${1:-}" files dir ids f
+  [ -n "$project" ] || die "用法：dockark init <compose 專案名稱>（docker compose ls 可以看到）" "Usage: dockark init <compose project> (see docker compose ls)"
+  [ ! -e "$CONFIG" ] || die "$CONFIG 已經存在" "$CONFIG already exists"
+  command -v docker >/dev/null || die "找不到 Docker，請先安裝" "Docker is not installed"
+  ids="$(docker ps -aq --filter "label=com.docker.compose.project=$project")"
+  [ -n "$ids" ] || die "找不到專案 $project" "No such project: $project"
+  files="$(docker inspect $ids --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' | sort -u | awk 'NR == 1')"; files="${files%%,*}"
+  dir="$(dirname "$files")"; mkdir -p "$ARK"
+  {
+    echo "project $project"
+    echo "vault https://github.com/<you>/<private-repo>.git"
+    echo "stack ${dir/#$HOME/~}"
+    echo "compose $(basename "$files")"
+    echo "file $(basename "$files")"
+    echo "keep 24 30"
+    docker inspect $ids --format '{{range .Mounts}}{{if eq .Type "volume"}}volume {{.Name}}{{println}}{{end}}{{end}}' | sed '/^$/d' | sort -u
+    for f in "$dir"/.env "$dir"/*.env; do [ ! -f "$f" ] || echo "secret ${f/#$HOME/~}"; done
+    docker inspect $ids --format '{{range .Mounts}}{{if eq .Type "bind"}}# bind mount, not backed up: {{.Source}}{{println}}{{end}}{{end}}' | sed '/^$/d' | sort -u
+  } > "$CONFIG"
+  say "已建立 $CONFIG。填好 vault 後執行：dockark key new" "Created $CONFIG. Fill in the vault, then run: dockark key new"
+}
+
+schedule() {
+  need_config
+  [ "$(uname)" = Darwin ] || { say "在 crontab 加上：" "Add this to your crontab:"; echo "0 * * * * $SELF/dockark backup"; return 0; }
+  local logs="$HOME/Library/Logs/dockark"
+  case "${1:-}" in
+    on)
+      [ -s "$RECIPIENT" ] || die "還沒設定加密。先執行：dockark key new" "Encryption is not set up. Run: dockark key new"
+      mkdir -p "$(dirname "$PLIST")" "$logs"
+      plutil -create xml1 "$PLIST"
+      plutil -insert Label -string "$LABEL" "$PLIST"
+      plutil -insert ProgramArguments -array "$PLIST"
+      plutil -insert ProgramArguments -string /bin/bash -append "$PLIST"
+      plutil -insert ProgramArguments -string "$SELF/dockark" -append "$PLIST"
+      plutil -insert ProgramArguments -string backup -append "$PLIST"
+      plutil -insert StartInterval -integer 3600 "$PLIST"
+      plutil -insert RunAtLoad -bool true "$PLIST"
+      plutil -insert StandardOutPath -string "$logs/backup.log" "$PLIST"
+      plutil -insert StandardErrorPath -string "$logs/backup.log" "$PLIST"
+      plutil -insert EnvironmentVariables -dictionary "$PLIST"
+      plutil -insert EnvironmentVariables.DOCKARK_LANG -string "${ZH:+zh}" "$PLIST"
+      plutil -insert EnvironmentVariables.DOCKARK_HOME -string "$ARK" "$PLIST"
+      launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
+      launchctl bootstrap "gui/$(id -u)" "$PLIST"; say "已開啟每小時備份" "Hourly backups are on" ;;
+    off) launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true; rm -f "$PLIST"; say "已關閉每小時備份" "Hourly backups are off" ;;
+    *) die "用法：dockark schedule on｜off" "Usage: dockark schedule on | off" ;;
+  esac
+}
+
+secrets() {
+  need_config
+  case "${1:-}" in on) set -- yes ;; off) set -- no ;; *) die "用法：dockark secrets on｜off" "Usage: dockark secrets on | off" ;; esac
+  { grep -v '^seal-secrets' "$CONFIG" || true; echo "seal-secrets $1"; } > "$CONFIG.new"; mv "$CONFIG.new" "$CONFIG"
+  if [ "$1" = yes ]; then say "金鑰檔會加密後一起備份" "Secret files will be included, encrypted"; else say "金鑰檔不會備份" "Secret files will not be backed up"; fi
+}
+
+json() { printf '"'; printf '%s' "$1" | tr '\000-\037' ' ' | sed 's/\\/\\\\/g; s/"/\\"/g'; printf '"'; }
+bool() { if "$@" >/dev/null 2>&1; then printf true; else printf false; fi; }
+stamp() { cat "$STATE/$1" 2>/dev/null || printf 0; }
+epoch() { TZ=UTC date -j -f %Y%m%dT%H%M%SZ "$1" +%s 2>/dev/null || date -u -d "$(echo "$1" | sed -E 's/(....)(..)(..)T(..)(..)(..)Z/\1-\2-\3 \4:\5:\6/')" +%s; }
+
+status_text() {
+  local name file
+  need_config
+  [ -s "$RECIPIENT" ] || say "還沒設定加密，不會上傳任何資料" "Encryption is not set up; nothing is uploaded"
+  for name in _stack $(all volume); do
+    file="$(latest "$REPO" "$name")"
+    if [ -s "$STATE/$name.err" ]; then echo "✗ $name  $(cat "$STATE/$name.err")"; elif [ -n "$file" ]; then echo "✓ $name  ${file%.age}"; else echo "- $name"; fi
+  done
+}
+
+status() {
+  [ "${1:-}" = --json ] || { status_text; return 0; }
+  local name file sep="" when size path volume
+  printf '{"version":"%s","configured":%s,"encrypted":%s,"sealed":%s,"scheduled":%s,"running":%s,"lastRun":%s,"lastOk":%s,"lastUpload":%s,"lastDrill":%s,"vault":' \
+    "$VERSION" "$(bool test -f "$CONFIG")" "$(bool test -s "$RECIPIENT")" "$(bool sealed)" "$(bool launchctl print "gui/$(id -u)/$LABEL")" "$(bool running)" "$(stamp last-run)" "$(stamp last-ok)" "$(stamp last-upload)" "$(stamp last-drill)"
+  json "$(one vault)"; printf ',"pushError":'; json "$(cat "$STATE/push.err" 2>/dev/null || true)"; printf ',"items":['
+  for name in _stack $(all volume); do
+    file="$(latest "$REPO" "$name")" when=0 size=0
+    [ -z "$file" ] || { when="$(epoch "${file%.age}")"; size="$(bytes "$REPO/data/$name/$file")"; }
+    printf '%s{"name":' "$sep"; json "$name"; printf ',"last":%s,"size":%s,"copies":%s,"error":' "$when" "$size" "$(copies "$REPO/data/$name" | wc -l | tr -d ' ')"
+    json "$(cat "$STATE/$name.err" 2>/dev/null || true)"; printf '}'; sep=,
+  done
+  printf '],"secrets":['; sep=""
+  while IFS= read -r path; do [ -n "$path" ] || continue; printf '%s{"path":' "$sep"; json "$path"; printf ',"present":%s}' "$(bool test -f "$(expand "$path")")"; sep=,; done <<< "$(all secret)"
+  while read -r volume path; do [ -n "$volume" ] || continue; printf '%s{"path":' "$sep"; json "$volume → $path"; printf ',"present":true}'; sep=,; done <<< "$(all volume-secret)"
+  printf ']}\n'
+}
+
+case "${1:-}" in
+  init|key|backup|drill|restore|schedule|secrets|status) cmd="$1"; shift; "$cmd" "$@" ;;
+  version|--version) echo "$VERSION" ;;
+  *) say "用法：dockark init｜key new｜backup｜status｜drill｜restore｜schedule on/off｜secrets on/off" "Usage: dockark init | key new | backup | status | drill | restore | schedule on/off | secrets on/off"; [ -z "${1:-}" ] || exit 1 ;;
+esac

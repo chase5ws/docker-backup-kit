@@ -1,0 +1,94 @@
+# dockark
+
+[繁體中文](README.zh-TW.md)
+
+Back up the Docker Compose services on your machine to a private Git repository, encrypted. When the machine dies: install Docker, clone the repository, run one command.
+
+Think of it as a SQL dump for a whole Docker host: compose files are the schema, volumes are the rows.
+
+| Needed to rebuild | Where it goes |
+|---|---|
+| Compose files, Dockerfiles, scripts | encrypted in the vault |
+| Volume data | encrypted in the vault |
+| Source code | cloned again from its own repository |
+| Images | rebuilt or pulled again, not stored |
+| Secret files | listed only, or encrypted in the vault if you turn it on |
+
+## Requirements
+
+Docker, Git and Bash on macOS or Linux. Everything else runs in a small helper container without network access.
+
+## Set up
+
+```bash
+git clone https://github.com/chase5ws/dockark.git && cd dockark
+./dockark init <compose project>   # writes ~/.dockark/config; see `docker compose ls`
+./dockark key new                  # shows your recovery key once
+./dockark backup
+./dockark schedule on              # hourly on macOS; prints a cron line on Linux
+```
+
+Create an empty **private** repository first and set it as `vault` in `~/.dockark/config`. Nothing is backed up or uploaded until `key new` is done.
+
+`key new` prints a recovery key and asks you to paste it back. Only the public half stays on the machine, so the machine that makes backups cannot open them. **Lose the recovery key and the backups are gone.**
+
+## Restore on a new machine
+
+```bash
+git clone https://github.com/you/your-vault.git && cd your-vault
+bash dockark restore
+```
+
+It creates the volumes, puts the settings back, clones the sources, lists any secret files you still need, and prints the command that starts everything. Existing volumes and files are never overwritten. Stop the services on the old machine before starting them on the new one.
+
+## Check that it works
+
+`dockark drill` decrypts the latest copy of everything in a throwaway container and verifies every checksum and SQLite database. Run it after the first backup and now and then after that.
+
+## Config
+
+One setting per line in `~/.dockark/config`:
+
+```
+project      my-stack
+vault        https://github.com/you/your-vault.git
+stack        ~/services                 # folder with the compose file
+compose      compose.yaml
+profile      bot
+file         compose.yaml               # files or folders inside stack
+file         dockerfiles
+volume       my-stack_data
+exclude      my-stack_data cache/*
+source       https://github.com/you/app.git ~/code/app
+secret       ~/services/.env
+volume-secret my-stack_data .encryption-key
+seal-secrets no                         # yes: encrypt secret files into the vault too
+keep         24 30                      # last 24 copies, plus one a day for 30 days
+```
+
+Comments at the end of a line are for this README only; put comments on their own line.
+
+## What it does and does not do
+
+- SQLite databases, including WAL mode, are copied with SQLite's backup API while the service keeps running. Volumes are mounted read-only.
+- Other files are copied until they hold still. Each file is consistent; a set of files changed together may not be.
+- Raw PostgreSQL, MySQL and MongoDB data files are refused. Dump them into a volume and back that up.
+- Bind mounts are not backed up; `init` lists them as comments.
+- One archive may be at most 99 MB, because of GitHub's file limit.
+- Before each upload it checks that a GitHub vault is private, and that the settings contain nothing that looks like a key.
+- The vault keeps one commit and is force-pushed (with lease) so old copies can be removed. Use a repository made only for this.
+- Anyone who can write to the vault can replace a backup. Only restore from a repository you control.
+
+`dockark status --json` is there for dashboards.
+
+## Test
+
+```bash
+bash test/run.sh
+```
+
+Uses temporary volumes and a temporary local repository, and removes them afterwards.
+
+## License
+
+MIT
