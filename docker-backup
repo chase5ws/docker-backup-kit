@@ -360,11 +360,14 @@ init() {
 
 schedule() {
   need_config
-  [ "$(uname)" = Darwin ] || { say "在 crontab 加上：" "Add this to your crontab:"; echo "0 * * * * $SELF/docker-backup backup"; return 0; }
+  [ "${1:-}" != on ] || encrypted || die "還沒設定加密。先執行：docker-backup password" "Encryption is not set up. Run: docker-backup password"
+  if [ "$(uname)" != Darwin ]; then
+    if [ "${1:-}" = off ]; then say "從 crontab 移除這一行：" "Remove this from your crontab:"; else say "在 crontab 加上：" "Add this to your crontab:"; fi
+    echo "0 * * * * $SELF/docker-backup backup"; return 0
+  fi
   local logs="$HOME/Library/Logs/docker-backup"
   case "${1:-}" in
     on)
-      encrypted || die "還沒設定加密。先執行：docker-backup password" "Encryption is not set up. Run: docker-backup password"
       mkdir -p "$(dirname "$PLIST")" "$logs"
       plutil -create xml1 "$PLIST"
       plutil -insert Label -string "$LABEL" "$PLIST"
