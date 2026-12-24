@@ -4,7 +4,7 @@
 
 把 Docker Compose 服務用 age 加密備份到私人 Git repo，新電腦一個指令還原 · Encrypted backups of Docker Compose services to a private Git repository, restored on a new machine with one command
 
-[![test](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml/badge.svg)](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml) ![Bash](https://img.shields.io/badge/Bash-script-4EAA25?logo=gnubash&logoColor=white) ![Python](https://img.shields.io/badge/Python-helper-3776AB?logo=python&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![age](https://img.shields.io/badge/encryption-age-555555) ![version](https://img.shields.io/badge/version-0.2.0-informational) ![License](https://img.shields.io/badge/license-MIT-blue)
+[![test](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml/badge.svg)](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml) ![Bash](https://img.shields.io/badge/Bash-script-4EAA25?logo=gnubash&logoColor=white) ![Python](https://img.shields.io/badge/Python-helper-3776AB?logo=python&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![age](https://img.shields.io/badge/encryption-age-555555) ![version](https://img.shields.io/badge/version-0.2.1-informational) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 介紹簡報 / Slides: https://chase5ws.com/os/slides/docker-backup-kit/ · 作者網站 / Author: https://chase5ws.com
 
@@ -20,7 +20,7 @@ docker-backup-kit 是一支 Bash 腳本（`docker-backup`）加一個不連網�
 
 docker-backup-kit is one Bash script (`docker-backup`) plus a helper container with no network (`helper/`). It packs the compose settings and each volume, compresses with zstd, encrypts with [age](https://age-encryption.org), and pushes the result to your own **private** Git repository (the vault). The vault also carries the program itself and `key.age`, the encryption key locked by your password, so on a new machine you clone the vault, run `bash docker-backup restore`, and type the backup password.
 
-可以想成整台 Docker 主機的 SQL dump：compose 是資料表結構，volume 是資料。專案開始於 2026-12-24，目前版本 0.2.0。 / Think of it as a SQL dump for a whole Docker host: compose files are the schema, volumes are the rows. Started 2026-12-24; current version 0.2.0.
+可以想成整台 Docker 主機的 SQL dump：compose 是資料表結構，volume 是資料。專案開始於 2026-12-24，目前版本 0.2.1。 / Think of it as a SQL dump for a whole Docker host: compose files are the schema, volumes are the rows. Started 2026-12-24; current version 0.2.1.
 
 | 重建需要的東西 / Needed to rebuild | 放在哪裡 / Where it goes |
 |---|---|
@@ -58,7 +58,7 @@ flowchart LR
         ARK[("~/.docker-backup<br/>config, recipient, key.age,<br/>state/, vault/")]
         STACK["Compose stack folder<br/>compose.yaml, scripts, .env"]
         VOL[("Docker volumes")]
-        subgraph HELP["docker-backup-helper:0.2.0<br/>--network none, --cap-drop ALL"]
+        subgraph HELP["docker-backup-helper:0.2.1<br/>--network none, --cap-drop ALL"]
             PY["archive.py<br/>pack, unpack, lock, unlock"]
             TOOLS["age + zstd + python3<br/>alpine:3.22"]
         end
@@ -83,7 +83,7 @@ flowchart LR
 |---|---|---|
 | `docker-backup` | 所有指令、設定解析、鎖、vault 的 git 操作、保留策略、還原流程、排程 / All commands, config, locking, vault git, retention, restore, scheduling | Bash (`set -euo pipefail`, `umask 077`) |
 | `helper/archive.py` | 打包（複製、SQLite 備份、金鑰掃描、manifest、tar → zstd → age）、解包與驗證、金鑰上鎖與解鎖 / Pack, unpack and verify, lock and unlock the key | Python 3 standard library, run with `python3 -I` |
-| `helper/Dockerfile` | 輔助映像 `docker-backup-helper:0.2.0`，第一次用到時自動建置 / Helper image, built on first use | `alpine:3.22` + `python3 age zstd` |
+| `helper/Dockerfile` | 輔助映像 `docker-backup-helper:0.2.1`，第一次用到時自動建置 / Helper image, built on first use | `alpine:3.22` + `python3 age zstd` |
 | `~/.docker-backup/` | 設定、公鑰、鎖住的金鑰、狀態檔、vault 工作目錄 / Config, public key, locked key, state, vault working copy | Plain files, mode `077` umask |
 | vault | 加密備份、`key.age`、程式副本、自動產生的 README / Encrypted backups, `key.age`, a copy of the program, generated README | Any Git remote; GitHub vaults are checked for privacy |
 | `test/run.sh` | 端對端測試，用暫時的 volume 與本機 bare repo / End-to-end tests with temporary volumes and a local bare repo | Bash + Docker |
@@ -176,7 +176,7 @@ sequenceDiagram
 | `docker-backup restore [vault-url] [--prefix P] [--start]` | 還原；在 vault clone 裡執行時不必給網址 / Restore; no URL needed inside a vault clone |
 | `docker-backup schedule on｜off` | macOS launchd 每小時；Linux 印 cron 行 / Hourly schedule |
 | `docker-backup secrets on｜off` | 是否把 `secret` 與 `volume-secret` 也加密備份 / Seal secret files into the vault or not |
-| `docker-backup version` | 印出 `0.2.0` |
+| `docker-backup version` | 印出 `0.2.1` |
 
 ### 設定檔 / Config (`~/.docker-backup/config`)
 
@@ -255,7 +255,7 @@ keep          24 30
 ### `status --json`
 
 ```json
-{"version":"0.2.0","configured":true,"encrypted":true,"sealed":false,"scheduled":true,"running":false,
+{"version":"0.2.1","configured":true,"encrypted":true,"sealed":false,"scheduled":true,"running":false,
  "lastRun":0,"lastOk":0,"lastUpload":0,"lastDrill":0,"vault":"https://github.com/you/your-vault.git","pushError":"",
  "items":[{"name":"_stack","label":"","last":0,"size":0,"copies":0,"error":""}],
  "secrets":[{"path":"~/services/.env","present":true}]}
@@ -346,7 +346,7 @@ bash test/run.sh
 - 空機器從 vault clone 完整還原；不覆蓋既有資料；新電腦能用同一密碼繼續備份；拒絕兩組密碼混用一個 vault / full restore on an empty machine, no overwrite, continued backups, no mixed passwords.
 - `secrets on` 還原金鑰檔、`secrets off` 從 vault 移除；設定含金鑰時拒絕；拒絕複製 PostgreSQL 原始檔 / sealed secrets on and off, key-like settings refused, raw PostgreSQL refused.
 
-2026-12-24 在 macOS（Docker Desktop）本機執行：`all 22 passed`。同一天 GitHub Actions（`ubuntu-latest`）最近 5 次都失敗，停在第 12 項之後的 `restore --prefix`（`Permission denied` 讀取暫存的 stack config），Linux 上的這個問題尚未修好。 / On 2026-12-24 a local macOS run with Docker Desktop printed `all 22 passed`. The last five GitHub Actions runs on `ubuntu-latest` failed right after check 12, in `restore --prefix` (`Permission denied` reading the unpacked stack config); this Linux issue is not fixed yet.
+2026-12-24 在 macOS（Docker Desktop）本機以 0.2.1 執行：`all 22 passed`。GitHub Actions（`ubuntu-latest`）在 0.2.0 時停在 `restore --prefix`（還原出來的設定檔屬於 root，`Permission denied`）；0.2.1（`c024127`）把還原的設定檔改回目前使用者所有後，CI 同樣 `all 22 passed`。 / On 2026-12-24 a local macOS run of 0.2.1 with Docker Desktop printed `all 22 passed`. On `ubuntu-latest`, GitHub Actions failed at `restore --prefix` under 0.2.0 (the restored settings belonged to root, `Permission denied`); after 0.2.1 (`c024127`) gave restored settings back to the current user, CI also prints `all 22 passed`.
 
 ## 10. 部署與 CI/CD / Deployment & CI/CD
 
@@ -394,13 +394,13 @@ flowchart LR
 - 單一備份檔上限 99 MB（GitHub 單檔 100 MB）。 / 99 MB per archive.
 - vault 只留一個 commit 並以 force-with-lease 推送，vault 的 `README.md` 每次備份都會被重寫；請用專門的 repo。 / The vault keeps one commit, is force-pushed with lease, and its `README.md` is rewritten on every backup; use a dedicated repository.
 - 能寫入 vault 的人可以換掉備份；只從自己掌控的 repo 還原。 / Anyone who can write to the vault can replace a backup; restore only from a repository you control.
-- 排程只自動化 macOS；Linux 要自己加 cron。GitHub Actions 的 Linux 測試目前失敗（見第 9 節）。 / Scheduling is automated on macOS only; the Linux CI run currently fails (section 9).
+- 排程只自動化 macOS；Linux 要自己加 cron。 / Scheduling is automated on macOS only; on Linux you add the cron line yourself.
 
 ## 12. 開發方法與歷程 / Development Method & History
 
 ### 開發方法 / Method
 
-- **AI 協作開發 / AI-assisted development** — 全部 7 個 commit 都在 2026-12-24，由同一位作者提交並帶 `Co-Authored-By: Claude` 標記。 / All seven commits landed on 2026-12-24 from one author, each with a Claude co-author trailer.
+- **AI 協作開發 / AI-assisted development** — 本 README 之前的 8 個 commit 都在 2026-12-24，由同一位作者提交並帶 `Co-Authored-By: Claude` 標記。 / The eight commits before this README all landed on 2026-12-24 from one author, each with a Claude co-author trailer.
 - **端對端測試優先 / End-to-end tests** — 每個行為都對應 `test/run.sh` 的一項，跑在真的 Docker 與真的 git repo 上，不用 mock。 / Each behaviour has a check in `test/run.sh` against real Docker and a real git repository, without mocks.
 - **安全預設 / Safe defaults** — 沒有加密就拒絕、公開 repo 就拒絕、看起來像金鑰就拒絕、絕不覆蓋既有資料。 / Refuse without encryption, refuse public vaults, refuse key-like content, never overwrite.
 
@@ -416,6 +416,7 @@ timeline
     16h44 : Promo image
     17h38 : Refuse to schedule without encryption on Linux too
     17h39 : Name the test vault branch explicitly
+    17h41 : 0.2.1, restore on Linux gives settings to the user, not root
 ```
 
 ### 關鍵決策 / Key Decisions
@@ -426,6 +427,7 @@ timeline
 | 2026-12-24 | 改用自己輸入兩次的密碼，取代產生的復原金鑰（`4f5b631`） / Password typed twice instead of a generated recovery key | Commit 只記錄改動 / Only the change is recorded | `key.age` 由密碼鎖住並放進 vault，新電腦只需記得密碼 / Only the password is needed on a new machine |
 | 2026-12-24 | 測試 vault 帶著與本 repo 相同的程式（`c92afe0`） / Test that the vault carries the same program | Commit 只記錄改動 / Only the change is recorded | vault 可獨立還原 / The vault restores on its own |
 | 2026-12-24 | Linux 上沒有加密也拒絕排程（`92ed7af`） / Refuse to schedule without encryption on Linux too | Commit 只記錄改動 / Only the change is recorded | macOS 與 Linux 行為一致 / Same rule on both platforms |
+| 2026-12-24 | 0.2.1：還原的設定與金鑰檔改為目前使用者所有（`c024127`） / 0.2.1: restored settings and secrets belong to the user | 在 Linux 上它們原本屬於 root（commit 訊息） / On Linux they belonged to root (commit message) | Linux CI 通過 / Linux CI passes |
 
 ## 13. 術語表 / Glossary
 
@@ -448,7 +450,7 @@ timeline
 
 ## 14. 版本、作者與授權 / Versioning, Author & License
 
-版本號寫在 `docker-backup` 的 `VERSION`（目前 `0.2.0`），輔助映像標籤 `docker-backup-helper:0.2.0` 跟著它；`docker-backup version` 會印出。 / The version lives in `VERSION` inside `docker-backup` (now `0.2.0`); the helper image tag follows it.
+版本號寫在 `docker-backup` 的 `VERSION`（目前 `0.2.1`），輔助映像標籤 `docker-backup-helper:0.2.1` 跟著它；`docker-backup version` 會印出。 / The version lives in `VERSION` inside `docker-backup` (now `0.2.1`); the helper image tag follows it.
 
 - 作者 / Author: Chase Tseng · https://chase5ws.com · GitHub [@chase5ws](https://github.com/chase5ws)
 - 專案 / Project: https://github.com/chase5ws/docker-backup-kit
