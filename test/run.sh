@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 BIN="$PWD/docker-backup" ID="dbktest$$" T="$(mktemp -d)" N=0
+IMAGE="docker-backup-helper:$("$BIN" version)"
 export DOCKER_BACKUP_HOME="$T/home" DOCKER_BACKUP_LABEL="com.docker-backup.test$$" DOCKER_BACKUP_LANG=en
 unset DOCKER_BACKUP_PASSWORD_FILE
 A="$ID-app" B="$ID-db"
@@ -15,13 +16,13 @@ ok() { N=$((N + 1)); echo "ok $N - $1"; }
 no() { echo "FAIL - $1" >&2; exit 1; }
 has() { grep -qF -- "$2" <<< "$1" || no "$3 (got: $1)"; }
 refuse() { local why="$1" want="$2" out; shift 2; if out="$("$@" 2>&1 </dev/null)"; then no "$why"; fi; has "$out" "$want" "$why"; ok "$why"; }
-inv() { docker run --rm --entrypoint sh -v "$1:/v" docker-backup-helper:0.2.0 -c "$2"; }
+inv() { docker run --rm --entrypoint sh -v "$1:/v" "$IMAGE" -c "$2"; }
 state() { inv "$1" 'cd /v; find . -not -name "*-wal" -not -name "*-shm" -exec stat -c "%n %a %u %g" {} + | sort; find . -type f -not -name "*.db*" -exec sha256sum {} + | sort'; }
 
-docker build -q -t docker-backup-helper:0.2.0 helper >/dev/null
+docker build -q -t "$IMAGE" helper >/dev/null
 docker volume create "$A" >/dev/null; docker volume create "$B" >/dev/null
 inv "$A" 'cd /v; mkdir -p "a b/c"; echo hello > "a b/c/中文.txt"; ln -s "a b/c/中文.txt" link; echo x > run; chmod 751 run; echo k > .hidden-key; chown -R 10001:10002 "a b"; chmod 700 /v'
-docker run -d --name "$ID-writer" --entrypoint python3 -v "$B:/v" docker-backup-helper:0.2.0 -c '
+docker run -d --name "$ID-writer" --entrypoint python3 -v "$B:/v" "$IMAGE" -c '
 import sqlite3,time
 d=sqlite3.connect("/v/live.db",isolation_level=None); d.execute("pragma journal_mode=wal"); d.execute("pragma wal_autocheckpoint=0")
 d.execute("create table t(a,b)"); i=0
@@ -70,7 +71,7 @@ has "$("$BIN" drill)" "Drill passed" drill; ok "drill opens and verifies every b
 "$BIN" restore --prefix "$ID-r-" >/dev/null
 inv "$A" 'rm /v/.hidden-key'
 [ "$(state "$A")" = "$(state "$ID-r-$A")" ] || { diff <(state "$A") <(state "$ID-r-$A") >&2; no "restored files differ"; }; ok "files, links, owners and modes come back identical"
-docker run --rm --entrypoint python3 -v "$ID-r-$B:/v" docker-backup-helper:0.2.0 -c '
+docker run --rm --entrypoint python3 -v "$ID-r-$B:/v" "$IMAGE" -c '
 import sqlite3; d=sqlite3.connect("/v/live.db"); n=d.execute("select count(*),count(distinct b) from t").fetchone()
 assert d.execute("pragma integrity_check").fetchone()[0]=="ok" and n[0]==2*n[1]>0, n'; ok "live database comes back intact, no half-written transactions"
 

@@ -246,7 +246,14 @@ def unpack():
     zstd.stdout.read()
     if zstd.wait() or age.wait() or manifest is None:
         raise Failure("cannot open the backup: wrong key or damaged file")
-    print("%d %d" % verify(root, manifest, os.environ.get("KEEP_OWNER", "1") == "1"))
+    result = verify(root, manifest, os.environ.get("KEEP_OWNER", "1") == "1")
+    if os.environ.get("OWNER"):
+        owner = tuple(map(int, os.environ["OWNER"].split(":")))
+        for folder, folders, files in os.walk(root):
+            for name in folders + files:
+                os.chown(os.path.join(folder, name), *owner, follow_symlinks=False)
+        os.chown(root, *owner)
+    print("%d %d" % result)
 
 
 def answer(args, password):

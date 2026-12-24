@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin" GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
 
-VERSION=0.2.0
+VERSION=0.2.1
 SELF="$(cd "$(dirname "$0")" && pwd -P)"
 ARK="${DOCKER_BACKUP_HOME:-$HOME/.docker-backup}"
 CONFIG="$ARK/config" RECIPIENT="$ARK/recipient" LOCKED="$ARK/key.age" REPO="$ARK/vault" STATE="$ARK/state" LOCK="$ARK/lock"
@@ -288,7 +288,7 @@ restore_sources() {
 restore_secrets() {
   local src="$1" path target
   [ -n "$(latest "$src" _secrets)" ] || return 0
-  mkdir "$TMP/secrets"; unpack "$src/data/_secrets/$(latest "$src" _secrets)" -v "$TMP/secrets:/dst" -e KEEP_OWNER=0 >/dev/null
+  mkdir "$TMP/secrets"; unpack "$src/data/_secrets/$(latest "$src" _secrets)" -v "$TMP/secrets:/dst" -e KEEP_OWNER=0 -e OWNER="$(id -u):$(id -g)" >/dev/null
   for path in "$TMP/secrets"/*.path; do
     [ -e "$path" ] || continue
     target="$(expand "$(cat "$path")")"
@@ -313,7 +313,7 @@ restore() {
   [ -n "$(latest "$src" _stack)" ] || die "這裡沒有備份。用法：docker-backup restore <備份 repo 網址>" "No backup here. Usage: docker-backup restore <vault url>"
   ask_key "$src/key.age"
   mkdir "$TMP/stack"
-  unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 >/dev/null || die "備份損壞，打不開" "The backup is damaged and cannot be opened"
+  unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 -e OWNER="$(id -u):$(id -g)" >/dev/null || die "備份損壞，打不開" "The backup is damaged and cannot be opened"
   if [ -n "$prefix" ]; then CONFIG="$TMP/stack/config"; restore_volumes "$src" "$prefix"; [ -z "$BAD" ] || exit 1; return 0; fi
   if [ ! -f "$CONFIG" ]; then cp "$TMP/stack/config" "$CONFIG"; elif ! cmp -s "$TMP/stack/config" "$CONFIG"; then say "保留這台原有的 $CONFIG" "Keeping the existing $CONFIG"; fi
   encrypted || { public_of > "$RECIPIENT"; cp "$src/key.age" "$LOCKED"; }
