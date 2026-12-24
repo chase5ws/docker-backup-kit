@@ -28,7 +28,7 @@ d.execute("create table t(a,b)"); i=0
 while True:
     d.execute("begin"); d.execute("insert into t values(?,?)",(i,i)); d.execute("insert into t values(?,?)",(-i,i)); d.execute("commit"); i+=1; time.sleep(.002)' >/dev/null
 
-mkdir -p "$T/stack/sub" "$T/home" "$T/keys"; git init -q --bare "$T/vault.git"; git init -q "$T/src"; git -C "$T/src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m a
+mkdir -p "$T/stack/sub" "$T/home" "$T/keys"; git init -q --bare -b main "$T/vault.git"; git init -q "$T/src"; git -C "$T/src" -c user.name=t -c user.email=t@t commit -q --allow-empty -m a
 echo "services: {}" > "$T/stack/compose.yaml"; echo z > "$T/stack/sub/z"; echo "TOKEN=1" > "$T/keys/app.env"
 cat > "$T/home/config" <<C
 project test
