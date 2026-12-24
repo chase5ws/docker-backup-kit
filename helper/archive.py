@@ -1,4 +1,4 @@
-import fnmatch, hashlib, io, json, os, re, shutil, sqlite3, stat, subprocess, sys, tarfile
+import fnmatch, hashlib, io, json, os, pty, re, shutil, sqlite3, stat, subprocess, sys, tarfile, unicodedata
 
 SQLITE = b"SQLite format 3\0"
 SERVERS = {"PG_VERSION": "PostgreSQL", "ibdata1": "MySQL/MariaDB", "WiredTiger": "MongoDB"}
@@ -249,9 +249,52 @@ def unpack():
     print("%d %d" % verify(root, manifest, os.environ.get("KEEP_OWNER", "1") == "1"))
 
 
+def answer(args, password):
+    pid, fd = pty.fork()
+    if pid == 0:
+        os.execvp(args[0], args)
+    seen = b""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            break
+        if not chunk:
+            break
+        seen += chunk
+        if re.search(rb"passphrase[^\r\n]*: ?$", seen):
+            os.write(fd, password + b"\n")
+            seen = b""
+    return os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
+
+
+def read_password():
+    text = unicodedata.normalize("NFC", sys.stdin.buffer.read().decode().removesuffix("\n"))
+    if not text or any(unicodedata.category(c) == "Cc" for c in text):
+        raise Failure("the password contains characters that cannot be used")
+    return text.encode()
+
+
+def lock():
+    password = read_password()
+    subprocess.run(["age-keygen", "-o", "/secret/key"], check=True, stderr=subprocess.DEVNULL)
+    if answer(["age", "-p", "-a", "-o", "/secret/key.age", "/secret/key"], password):
+        raise Failure("could not lock the key")
+    public = subprocess.run(["age-keygen", "-y", "/secret/key"], check=True, capture_output=True, text=True).stdout
+    with open("/secret/key.age") as f:
+        print(public + f.read(), end="")
+
+
+def unlock():
+    if answer(["age", "-d", "-o", "/secret/key", "/key.age"], read_password()):
+        raise Failure("wrong password")
+    with open("/secret/key") as f:
+        print(next(line for line in f if line.startswith("AGE-SECRET-KEY-")), end="")
+
+
 if __name__ == "__main__":
     try:
-        {"pack": pack, "unpack": unpack}[sys.argv[1]]()
+        {"pack": pack, "unpack": unpack, "lock": lock, "unlock": unlock}[sys.argv[1]]()
     except (Failure, sqlite3.Error, OSError) as error:
         print(error, file=sys.stderr)
         sys.exit(1)

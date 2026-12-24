@@ -3,14 +3,14 @@ set -euo pipefail
 umask 077
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin:$HOME/.docker/bin:/Applications/Docker.app/Contents/Resources/bin" GIT_TERMINAL_PROMPT="${GIT_TERMINAL_PROMPT:-0}"
 
-VERSION=0.1.0
+VERSION=0.2.0
 SELF="$(cd "$(dirname "$0")" && pwd -P)"
 ARK="${DOCKER_BACKUP_HOME:-$HOME/.docker-backup}"
-CONFIG="$ARK/config" RECIPIENT="$ARK/recipient" REPO="$ARK/vault" STATE="$ARK/state" LOCK="$ARK/lock"
+CONFIG="$ARK/config" RECIPIENT="$ARK/recipient" LOCKED="$ARK/key.age" REPO="$ARK/vault" STATE="$ARK/state" LOCK="$ARK/lock"
 LABEL="${DOCKER_BACKUP_LABEL:-com.docker-backup.hourly}"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 IMAGE="docker-backup-helper:$VERSION"
-KEY="" TMP=""
+KEY="" PASSWORD="" TMP=""
 
 case "${DOCKER_BACKUP_LANG:-${LC_ALL:-${LANG:-}}}" in zh*) ZH=1 ;; *) ZH="" ;; esac
 t() { if [ -n "$ZH" ]; then printf '%s' "$1"; else printf '%s' "$2"; fi; }
@@ -48,16 +48,25 @@ unpack() {
   printf '%s\n' "$KEY" | helper -v "$file:/in.age:ro" "$@" "$IMAGE" unpack
 }
 
-ask_key() {
-  [ -z "$KEY" ] || return 0
-  if [ -n "${DOCKER_BACKUP_KEY_FILE:-}" ]; then KEY="$(grep '^AGE-SECRET-KEY-' "$DOCKER_BACKUP_KEY_FILE")"; return 0; fi
-  [ -t 0 ] || die "這一步要在終端機貼上還原金鑰" "This step needs a terminal to paste the recovery key"
-  t "貼上還原金鑰（不會顯示）：" "Paste the recovery key (hidden): " >&2
-  IFS= read -rs KEY; echo >&2
-  KEY="$(printf '%s' "$KEY" | tr -d '[:space:]')"
-  case "$KEY" in AGE-SECRET-KEY-1*) ;; *) die "這不是還原金鑰（開頭應該是 AGE-SECRET-KEY-1）" "That is not a recovery key (it starts with AGE-SECRET-KEY-1)" ;; esac
+read_password() {
+  t "$1" "$2" >&2
+  IFS= read -rs PASSWORD || { echo >&2; exit 1; }
+  echo >&2
 }
 
+ask_key() {
+  local locked="$1"
+  [ -s "$locked" ] || die "備份裡找不到 key.age，無法解鎖" "key.age is missing from the backup; it cannot be unlocked"
+  if [ -n "${DOCKER_BACKUP_PASSWORD_FILE:-}" ]; then PASSWORD="$(cat "$DOCKER_BACKUP_PASSWORD_FILE")"
+  else
+    [ -t 0 ] || die "這一步要在終端機輸入備份密碼" "This step needs a terminal to type the backup password"
+    read_password "輸入備份密碼（不會顯示）：" "Backup password (hidden): "
+  fi
+  KEY="$(printf '%s\n' "$PASSWORD" | helper --tmpfs /secret -v "$locked:/key.age:ro" "$IMAGE" unlock 2>/dev/null)" || die "密碼不對，或 key.age 損壞" "Wrong password, or a damaged key.age"
+  PASSWORD=""
+}
+
+encrypted() { [ -s "$RECIPIENT" ] && [ -s "$LOCKED" ]; }
 public_of() { printf '%s\n' "$KEY" | helper --entrypoint age-keygen "$IMAGE" -y 2>/dev/null; }
 
 unlock() { rm -f "${LOCK:?}/pid"; rmdir "$LOCK" 2>/dev/null || true; }
@@ -152,7 +161,7 @@ store() {
 
 write_readme() {
   mkdir -p "$REPO/helper"
-  cp "$SELF/docker-backup" "$REPO/docker-backup"; cp "$SELF/helper/Dockerfile" "$SELF/helper/archive.py" "$REPO/helper/"
+  cp "$LOCKED" "$REPO/key.age"; cp "$SELF/docker-backup" "$REPO/docker-backup"; cp "$SELF/helper/Dockerfile" "$SELF/helper/archive.py" "$REPO/helper/"
   cat > "$REPO/README.md" <<'R'
 # Docker backup vault
 
@@ -163,7 +172,7 @@ Encrypted with [age](https://age-encryption.org). Keep this repository private.
 
 1. Install and open Docker / 安裝並打開 Docker
 2. Clone this repository / 下載這個 repo
-3. Run `bash docker-backup restore` and paste your recovery key / 執行後貼上還原金鑰
+3. Run `bash docker-backup restore` and type your backup password / 執行後輸入備份密碼
 
 Existing volumes and files are never overwritten. / 已存在的資料不會被覆蓋。
 R
@@ -186,11 +195,12 @@ upload() {
 
 backup() {
   need_config
-  [ -s "$RECIPIENT" ] || { say "還沒設定加密，不會備份也不會上傳。先執行：docker-backup key new" "Encryption is not set up; nothing is backed up or uploaded. Run: docker-backup key new" >&2; exit 3; }
+  encrypted || { say "還沒設定加密，不會備份也不會上傳。先執行：docker-backup password" "Encryption is not set up; nothing is backed up or uploaded. Run: docker-backup password" >&2; exit 3; }
   lock; workspace; need_docker
   local url volume name
   url="$(one vault)"; [ -n "$url" ] || die "設定裡沒有 vault" "No vault in the config"
   require_private "$url"; open_vault "$url"
+  [ ! -e "$REPO/key.age" ] || cmp -s "$LOCKED" "$REPO/key.age" || die "備份 repo 已經用另一組密碼加密。先執行 docker-backup restore，或換一個空的 repo" "The vault is encrypted with a different password. Run docker-backup restore first, or use an empty repository"
   STAMP="$(date -u +%Y%m%dT%H%M%SZ)" CHANGED="" FAILED=""
   mkdir -p "$STATE"; date +%s > "$STATE/last-run"
   mkdir "$TMP/stack"; stage_stack "$TMP/stack"; store _stack "$TMP/stack" "" 1
@@ -207,34 +217,29 @@ backup() {
   if [ -n "$CHANGED" ]; then say "$(date '+%F %T') 已上傳：$CHANGED" "$(date '+%F %T') Uploaded:$CHANGED"; else say "$(date '+%F %T') 沒有變動" "$(date '+%F %T') No changes"; fi
 }
 
-key() {
-  local pub made
-  case "${1:-}" in
-    new)
-      [ -t 0 ] && [ -t 1 ] || die "請在終端機執行" "Run this in a terminal"
-      [ ! -s "$RECIPIENT" ] || die "已經設定過加密。要換金鑰，先移走 $RECIPIENT（舊備份仍要用舊金鑰打開）" "Encryption is already set up. To change keys, move $RECIPIENT away first (old backups still need the old key)"
-      need_docker
-      made="$(helper --entrypoint age-keygen "$IMAGE" 2>/dev/null </dev/null)"
-      pub="$(printf '%s\n' "$made" | sed -n 's/^# public key: //p')"
-      echo; say "這是你的還原金鑰。現在就存進密碼管理器：" "This is your recovery key. Save it in your password manager now:"
-      echo; printf '%s\n' "$made" | grep '^AGE-SECRET-KEY-'; echo
-      say "這台電腦不會保存它。弄丟就沒有任何方法能打開備份。" "It is not kept on this computer. Without it, nobody can open your backups."
-      t "存好後按 Enter，畫面會清掉，再貼一次確認：" "Press Enter once it is saved; the screen is cleared and you paste it back to confirm: "
-      read -r _; made=""; printf '\033[H\033[2J\033[3J'
-      ask_key; [ "$(public_of || true)" = "$pub" ] || die "貼上的金鑰不一樣，沒有設定。請再執行一次" "The key does not match. Nothing was set up; run this again"
-      KEY=""; mkdir -p "$ARK"; printf '%s\n' "$pub" > "$RECIPIENT"
-      say "加密設定完成。執行 docker-backup backup 開始第一次備份。" "Encryption is ready. Run docker-backup backup to make the first backup." ;;
-    set)
-      case "${2:-}" in age1*) ;; *) die "用法：docker-backup key set age1…" "Usage: docker-backup key set age1…" ;; esac
-      [ ! -s "$RECIPIENT" ] || die "已經設定過加密" "Encryption is already set up"
-      mkdir -p "$ARK"; printf '%s\n' "$2" > "$RECIPIENT"; say "加密設定完成" "Encryption is ready" ;;
-    *) die "用法：docker-backup key new｜set <age1…>" "Usage: docker-backup key new | set <age1…>" ;;
-  esac
+password() {
+  local first made
+  [ -t 0 ] && [ -t 1 ] || die "請在終端機執行" "Run this in a terminal"
+  ! encrypted || die "已經設定過備份密碼" "The backup password is already set"
+  need_docker
+  say "設定備份密碼，至少 12 個字。只有你知道，這台電腦不會保存；忘記就沒有任何方法能打開備份。" "Choose a backup password, at least 12 characters. It is not kept on this computer; if you forget it, nobody can open your backups."
+  while :; do
+    read_password "輸入密碼（不會顯示）：" "Password (hidden): "; first="$PASSWORD"
+    if [ "${#first}" -lt 12 ]; then say "太短，至少要 12 個字" "Too short; use at least 12 characters"; continue; fi
+    read_password "再輸入一次確認：" "Type it again to confirm: "
+    [ "$first" != "$PASSWORD" ] || break
+    say "兩次不一樣，請重新輸入" "They do not match; start again"
+  done
+  first=""
+  made="$(printf '%s\n' "$PASSWORD" | helper --tmpfs /secret "$IMAGE" lock)" || die "沒有設定成功" "Nothing was set up"
+  PASSWORD=""; mkdir -p "$ARK"
+  printf '%s\n' "$made" | sed 1d > "$LOCKED"; printf '%s\n' "$made" | sed -n 1p > "$RECIPIENT"
+  say "備份密碼設定完成" "The backup password is set"
 }
 
 drill() {
   need_config; need_docker; [ -n "$(latest "$REPO" _stack)" ] || die "還沒有任何備份" "There are no backups yet"
-  workspace; ask_key
+  workspace; ask_key "$REPO/key.age"
   local dir name result bad=""
   for dir in "$REPO"/data/*/; do
     name="$(basename "$dir")"
@@ -306,12 +311,12 @@ restore() {
   lock; workspace; need_docker
   if [ -n "$vault" ]; then open_vault "$vault"; src="$REPO"; elif [ -d "$SELF/data/_stack" ]; then src="$SELF"; else src="$REPO"; fi
   [ -n "$(latest "$src" _stack)" ] || die "這裡沒有備份。用法：docker-backup restore <備份 repo 網址>" "No backup here. Usage: docker-backup restore <vault url>"
-  ask_key
+  ask_key "$src/key.age"
   mkdir "$TMP/stack"
-  unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 >/dev/null || die "還原金鑰不對，或備份損壞" "Wrong recovery key, or a damaged backup"
+  unpack "$src/data/_stack/$(latest "$src" _stack)" -v "$TMP/stack:/dst" -e KEEP_OWNER=0 >/dev/null || die "備份損壞，打不開" "The backup is damaged and cannot be opened"
   if [ -n "$prefix" ]; then CONFIG="$TMP/stack/config"; restore_volumes "$src" "$prefix"; [ -z "$BAD" ] || exit 1; return 0; fi
   if [ ! -f "$CONFIG" ]; then cp "$TMP/stack/config" "$CONFIG"; elif ! cmp -s "$TMP/stack/config" "$CONFIG"; then say "保留這台原有的 $CONFIG" "Keeping the existing $CONFIG"; fi
-  [ -s "$RECIPIENT" ] || public_of > "$RECIPIENT"
+  encrypted || { public_of > "$RECIPIENT"; cp "$src/key.age" "$LOCKED"; }
   CONFIG="$TMP/stack/config"
   dir="$(expand "$(one stack)")"
   restore_volumes "$src" ""
@@ -350,7 +355,7 @@ init() {
     for f in "$dir"/.env "$dir"/*.env; do [ ! -f "$f" ] || echo "secret ${f/#$HOME/~}"; done
     docker inspect $ids --format '{{range .Mounts}}{{if eq .Type "bind"}}# bind mount, not backed up: {{.Source}}{{println}}{{end}}{{end}}' | sed '/^$/d' | sort -u
   } > "$CONFIG"
-  say "已建立 $CONFIG。填好 vault 後執行：docker-backup key new" "Created $CONFIG. Fill in the vault, then run: docker-backup key new"
+  say "已建立 $CONFIG。填好 vault 後執行：docker-backup password" "Created $CONFIG. Fill in the vault, then run: docker-backup password"
 }
 
 schedule() {
@@ -359,7 +364,7 @@ schedule() {
   local logs="$HOME/Library/Logs/docker-backup"
   case "${1:-}" in
     on)
-      [ -s "$RECIPIENT" ] || die "還沒設定加密。先執行：docker-backup key new" "Encryption is not set up. Run: docker-backup key new"
+      encrypted || die "還沒設定加密。先執行：docker-backup password" "Encryption is not set up. Run: docker-backup password"
       mkdir -p "$(dirname "$PLIST")" "$logs"
       plutil -create xml1 "$PLIST"
       plutil -insert Label -string "$LABEL" "$PLIST"
@@ -396,7 +401,7 @@ epoch() { TZ=UTC date -j -f %Y%m%dT%H%M%SZ "$1" +%s 2>/dev/null || date -u -d "$
 status_text() {
   local name file
   need_config
-  [ -s "$RECIPIENT" ] || say "還沒設定加密，不會上傳任何資料" "Encryption is not set up; nothing is uploaded"
+  encrypted || say "還沒設定加密，不會上傳任何資料" "Encryption is not set up; nothing is uploaded"
   for name in _stack $(all volume); do
     file="$(latest "$REPO" "$name")"
     if [ -s "$STATE/$name.err" ]; then echo "✗ $name  $(cat "$STATE/$name.err")"; elif [ -n "$file" ]; then echo "✓ $name  ${file%.age}"; else echo "- $name"; fi
@@ -407,7 +412,7 @@ status() {
   [ "${1:-}" = --json ] || { status_text; return 0; }
   local name file sep="" when size path volume
   printf '{"version":"%s","configured":%s,"encrypted":%s,"sealed":%s,"scheduled":%s,"running":%s,"lastRun":%s,"lastOk":%s,"lastUpload":%s,"lastDrill":%s,"vault":' \
-    "$VERSION" "$(bool test -f "$CONFIG")" "$(bool test -s "$RECIPIENT")" "$(bool sealed)" "$(bool launchctl print "gui/$(id -u)/$LABEL")" "$(bool running)" "$(stamp last-run)" "$(stamp last-ok)" "$(stamp last-upload)" "$(stamp last-drill)"
+    "$VERSION" "$(bool test -f "$CONFIG")" "$(bool encrypted)" "$(bool sealed)" "$(bool launchctl print "gui/$(id -u)/$LABEL")" "$(bool running)" "$(stamp last-run)" "$(stamp last-ok)" "$(stamp last-upload)" "$(stamp last-drill)"
   json "$(one vault)"; printf ',"pushError":'; json "$(cat "$STATE/push.err" 2>/dev/null || true)"; printf ',"items":['
   for name in _stack $(all volume); do
     file="$(latest "$REPO" "$name")" when=0 size=0
@@ -422,7 +427,7 @@ status() {
 }
 
 case "${1:-}" in
-  init|key|backup|drill|restore|schedule|secrets|status) cmd="$1"; shift; "$cmd" "$@" ;;
+  init|password|backup|drill|restore|schedule|secrets|status) cmd="$1"; shift; "$cmd" "$@" ;;
   version|--version) echo "$VERSION" ;;
-  *) say "用法：docker-backup init｜key new｜backup｜status｜drill｜restore｜schedule on/off｜secrets on/off" "Usage: docker-backup init | key new | backup | status | drill | restore | schedule on/off | secrets on/off"; [ -z "${1:-}" ] || exit 1 ;;
+  *) say "用法：docker-backup init｜password｜backup｜status｜drill｜restore｜schedule on/off｜secrets on/off" "Usage: docker-backup init | password | backup | status | drill | restore | schedule on/off | secrets on/off"; [ -z "${1:-}" ] || exit 1 ;;
 esac

@@ -23,14 +23,14 @@ Docker, Git and Bash on macOS or Linux. Everything else runs in a small helper c
 ```bash
 git clone https://github.com/chase5ws/docker-backup-kit.git && cd docker-backup-kit
 ./docker-backup init <compose project>   # writes ~/.docker-backup/config; see `docker compose ls`
-./docker-backup key new                  # shows your recovery key once
+./docker-backup password                 # choose a backup password, typed twice
 ./docker-backup backup
 ./docker-backup schedule on              # hourly on macOS; prints a cron line on Linux
 ```
 
-Create an empty **private** repository first and set it as `vault` in `~/.docker-backup/config`. Nothing is backed up or uploaded until `key new` is done.
+Create an empty **private** repository first and set it as `vault` in `~/.docker-backup/config`. Nothing is backed up or uploaded until the password is set.
 
-`key new` prints a recovery key and asks you to paste it back. Only the public half stays on the machine, so the machine that makes backups cannot open them. **Lose the recovery key and the backups are gone.**
+The password is not stored anywhere. It locks a random [age](https://age-encryption.org) key, and the locked key (`key.age`) is uploaded with the backups; the machine only uses the public half, so hourly backups never ask for the password. **Forget the password and the backups are gone.** Anyone who gets a copy of the vault can try to guess it, so choose a long one you use nowhere else (at least 12 characters).
 
 ## Restore on a new machine
 
@@ -39,7 +39,7 @@ git clone https://github.com/you/your-vault.git && cd your-vault
 bash docker-backup restore
 ```
 
-It creates the volumes, puts the settings back, clones the sources, lists any secret files you still need, and prints the command that starts everything. Existing volumes and files are never overwritten. Stop the services on the old machine before starting them on the new one.
+It creates the volumes, puts the settings back, clones the sources, lists any secret files you still need, and prints the command that starts everything. You only type your backup password. Existing volumes and files are never overwritten. Stop the services on the old machine before starting them on the new one.
 
 ## Check that it works
 

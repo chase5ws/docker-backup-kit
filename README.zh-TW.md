@@ -23,14 +23,14 @@ macOS 或 Linux，加上 Docker、Git、Bash。其他都在一個不能連網的
 ```bash
 git clone https://github.com/chase5ws/docker-backup-kit.git && cd docker-backup-kit
 ./docker-backup init <compose 專案名稱>   # 產生 ~/.docker-backup/config，名稱看 docker compose ls
-./docker-backup key new                  # 還原金鑰只顯示一次
+./docker-backup password                 # 自己設備份密碼，輸入兩次確認
 ./docker-backup backup
 ./docker-backup schedule on              # macOS 每小時一次；Linux 會印出 cron 設定
 ```
 
-先建一個空的**私人** repo，填到 `~/.docker-backup/config` 的 `vault`。`key new` 完成之前，不會備份也不會上傳任何東西。
+先建一個空的**私人** repo，填到 `~/.docker-backup/config` 的 `vault`。密碼設定好之前，不會備份也不會上傳任何東西。
 
-`key new` 會顯示還原金鑰，並要你貼回來確認。電腦上只留公開的那一半，所以負責備份的電腦自己也打不開備份。**還原金鑰弄丟，備份就打不開了。**
+密碼不會存在任何地方。它用來鎖住一把隨機的 [age](https://age-encryption.org) 金鑰，鎖好的金鑰（`key.age`）會跟著備份一起上傳；平常備份只用公開的那一半，所以每小時備份不會再問密碼。**忘記密碼，備份就打不開了。** 拿到備份 repo 的人可以一直猜密碼，請用長一點、沒在別處用過的（至少 12 個字）。
 
 ## 在新電腦還原
 
@@ -39,7 +39,7 @@ git clone https://github.com/you/your-vault.git && cd your-vault
 bash docker-backup restore
 ```
 
-會建立 volume、放回設定、下載程式碼、列出還缺的金鑰檔，最後印出啟動指令。已存在的 volume 和檔案不會被覆蓋。啟動前先停掉舊電腦上的服務。
+會建立 volume、放回設定、下載程式碼、列出還缺的金鑰檔，最後印出啟動指令。過程只要輸入備份密碼。已存在的 volume 和檔案不會被覆蓋。啟動前先停掉舊電腦上的服務。
 
 ## 確認備份真的能用
 
