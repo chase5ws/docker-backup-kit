@@ -60,6 +60,7 @@ has "$("$BIN" backup)" "No changes" "unchanged"; ok "skips upload when nothing c
 python3 -c 'import json,sys; d=json.load(sys.stdin); assert d["encrypted"] and d["lastOk"] and len(d["items"])==3 and all(i["copies"] and not i["error"] for i in d["items"]) and not d["running"] and d["items"][1]["label"]=="My app data" and not d["items"][2]["label"], d' <<< "$("$BIN" status --json)"; ok "status is valid JSON"
 
 git clone -q "$T/vault.git" "$T/clone"
+for f in docker-backup helper/Dockerfile helper/archive.py; do cmp "$f" "$T/clone/$f" || no "the vault has a different $f"; done; ok "the private vault carries the same program as this repository"
 if LC_ALL=C grep -rqaE 'hello|TOKEN|SQLite format|correct horse|AGE-SECRET-KEY-1[A-Z0-9]' "$T/clone/data" "$T/clone/key.age"; then no "plain text in the vault"; fi; ok "vault holds no plain text"
 export DOCKER_BACKUP_PASSWORD_FILE="$T/wrong"
 refuse "refuses a wrong password" "Wrong password" "$BIN" restore --prefix "$ID-x-"
