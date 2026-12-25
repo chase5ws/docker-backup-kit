@@ -4,7 +4,7 @@
 
 把 Docker Compose 服務用 age 加密備份到私人 Git repo，新電腦一個指令還原。
 
-[![test](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml/badge.svg)](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml) ![Bash](https://img.shields.io/badge/Bash-script-4EAA25?logo=gnubash&logoColor=white) ![Python](https://img.shields.io/badge/Python-helper-3776AB?logo=python&logoColor=white) ![Docker](https://img.shields.io/badge/Docker-Compose-2496ED?logo=docker&logoColor=white) ![age](https://img.shields.io/badge/encryption-age-555555) ![version](https://img.shields.io/badge/version-0.2.1-informational) ![License](https://img.shields.io/badge/license-MIT-blue)
+[![CI](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml/badge.svg)](https://github.com/chase5ws/docker-backup-kit/actions/workflows/test.yml) ![Bash](https://img.shields.io/badge/Bash-script-4EAA25?logo=gnubash&logoColor=white) ![Platform](https://img.shields.io/badge/platform-Docker-555555) ![License](https://img.shields.io/badge/license-MIT-blue)
 
 技術簡報（完整技術圖）：https://chase5ws.com/os/slides/docker-backup-kit/ · 技術文件：[docs/TECHNICAL.md](docs/TECHNICAL.md) · 作者網站：https://chase5ws.com · [中英對照 / Bilingual README](README.md)
 
