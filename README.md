@@ -106,24 +106,14 @@ flowchart LR
 
 ## 6. 決策樹 / Decision Tree
 
-每做一個決策就在這棵樹加一個節點：實線是採用的做法，虛線是放棄的做法。 / Every decision adds a node here: solid lines are what was chosen, dashed lines what was dropped.
+只收錄有留下原因的決策；每做一個決策就在這棵樹加一個節點：實線是採用的做法，虛線是放棄的做法。 / Only decisions with a recorded reason are listed. Every decision adds a node here: solid lines are what was chosen, dashed lines what was dropped.
 
 ```mermaid
 flowchart TD
     G(["目標：硬碟壞了也能重建 Docker 服務<br/>Goal: rebuild Docker services after a dead disk"]) --> D1{{"備份放哪裡？<br/>Where do backups go?"}}
     D1 -->|"採用 chosen"| A1["age 加密後推到私人 Git repo<br/>age-encrypted, pushed to a private Git repo"]
     D1 -.->|"不需要 not needed"| X1["另一台伺服器或雲端儲存帳號<br/>Another server or a storage account"]
-    A1 --> D2{{"2026-12-24 叫什麼名字？<br/>What name?"}}
-    D2 -->|"採用 chosen"| A2["docker-backup-kit"]
-    D2 -.->|"改掉 renamed"| X2["dockark"]
-    A2 --> D3{{"2026-12-24 金鑰怎麼保管？<br/>How is the key kept?"}}
-    D3 -->|"採用 chosen"| A3["輸入兩次的密碼鎖住 key.age<br/>A password typed twice locks key.age"]
-    D3 -.->|"放棄 dropped"| X3["產生的復原金鑰<br/>A generated recovery key"]
-    A3 --> D4{{"2026-12-24 vault 怎麼獨立還原？<br/>How does the vault restore alone?"}}
-    D4 -->|"採用 chosen"| A4["vault 帶著相同的程式，有測試<br/>The vault carries the same program, tested"]
-    A4 --> D5{{"2026-12-24 沒加密能排程嗎？<br/>Schedule without encryption?"}}
-    D5 -->|"採用 chosen"| A5["macOS 與 Linux 都拒絕<br/>Refused on macOS and Linux"]
-    A5 --> D6{{"2026-12-24 還原的檔案歸誰？<br/>Who owns restored files?"}}
+    A1 --> D6{{"2026-12-24 還原的檔案歸誰？<br/>Who owns restored files?"}}
     D6 -->|"採用 chosen"| A6["0.2.1：目前使用者<br/>0.2.1: the current user"]
     D6 -.->|"修正 fixed"| X6["0.2.0：在 Linux 上屬於 root<br/>0.2.0: root on Linux"]
 ```
@@ -131,10 +121,6 @@ flowchart TD
 | 日期 / Date | 決策 / Decision | 原因 / Why |
 |---|---|---|
 | 起始 / Start | 加密後放進私人 Git repo（`830b025`） / Encrypted into a private Git repo | 不需另外的伺服器或雲端帳號 / No extra server or storage account |
-| 2026-12-24 | 從 `dockark` 改名為 docker-backup-kit（`b017d94`） / Renamed from `dockark` | Commit 只記錄改動 / Only the change is recorded |
-| 2026-12-24 | 改用自己輸入兩次的密碼，取代產生的復原金鑰（`4f5b631`） / A password typed twice instead of a generated recovery key | Commit 只記錄改動 / Only the change is recorded |
-| 2026-12-24 | 測試 vault 帶著與本 repo 相同的程式（`c92afe0`） / Test that the vault carries the same program | Commit 只記錄改動 / Only the change is recorded |
-| 2026-12-24 | Linux 上沒有加密也拒絕排程（`92ed7af`） / Refuse to schedule without encryption on Linux too | Commit 只記錄改動 / Only the change is recorded |
 | 2026-12-24 | 0.2.1：還原的設定與金鑰檔改為目前使用者所有（`c024127`） / 0.2.1: restored settings and secrets belong to the user | 在 Linux 上它們原本屬於 root / On Linux they belonged to root |
 
 ## 7. 作者與授權 / Author & License
